@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/IBM/sarama v1.62.0
-	github.com/cloudfoundry/go-cfclient/v3 v3.0.0-beta.2
+	github.com/cloudfoundry/go-cfclient/v3 v3.0.0
 	github.com/go-logr/logr v1.4.4
 	github.com/mark3labs/mcp-go v1.6.0
 	github.com/nats-io/nats.go v1.56.0

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/cloudfoundry/go-cfclient/v3/config"
@@ -63,8 +64,9 @@ func TestConfigHttpClientOptionCarriesOtelhttpTransport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config.New: %v", err)
 	}
-	if _, ok := cfg.HTTPClient().Transport.(*otelhttp.Transport); !ok {
-		t.Errorf("cfg.HTTPClient().Transport = %T, want *otelhttp.Transport", cfg.HTTPClient().Transport)
+	want := reflect.TypeOf(wrapped.Transport)
+	if got := reflect.TypeOf(cfg.HTTPClient().Transport); got != want {
+		t.Errorf("cfg.HTTPClient().Transport = %v, want %v", got, want)
 	}
 }
 

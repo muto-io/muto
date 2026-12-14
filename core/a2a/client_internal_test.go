@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -18,8 +19,9 @@ func TestNewClientUsesOtelhttpTransport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, ok := c.httpClient.Transport.(*otelhttp.Transport); !ok {
-		t.Errorf("httpClient.Transport = %T, want *otelhttp.Transport", c.httpClient.Transport)
+	want := reflect.TypeOf(otelhttp.NewTransport(nil))
+	if got := reflect.TypeOf(c.httpClient.Transport); got != want {
+		t.Errorf("httpClient.Transport = %v, want %v", got, want)
 	}
 }
 

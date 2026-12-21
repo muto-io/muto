@@ -243,7 +243,7 @@ func (r *TenantReconciler) ensureA2AService(ctx context.Context, ns string, owne
 			Selector: map[string]string{"muto.io/component": "a2a-gateway"},
 			Ports: []corev1.ServicePort{{
 				Port:       8080,
-				TargetPort: intstr.FromInt(8080),
+				TargetPort: intstr.FromInt32(8080),
 			}},
 		},
 	}

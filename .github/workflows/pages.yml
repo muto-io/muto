@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'scripts/ci-health/**'
       - '.github/workflows/pages.yml'
       - 'README.md'
       - 'CONTRIBUTING.md'
@@ -12,15 +13,21 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'scripts/ci-health/**'
       - '.github/workflows/pages.yml'
+  schedule:
+    # Daily refresh of the CI/CD health dashboard
+    - cron: '0 6 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
+  actions: read
+  pull-requests: read
 
 concurrency:
-  group: pages
+  # PR builds never deploy; keep them from cancelling a pending main deploy.
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
   cancel-in-progress: false
 
 jobs:
@@ -43,6 +50,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r docs-requirements.txt
 
+      - name: Collect CI/CD health metrics
+        # The dashboard shows an "unavailable" state; never block the docs build.
+        # Pull-request builds are never deployed, so they skip the API calls.
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/ci-health/collect.py
+
       - name: Build documentation
         run: mkdocs build
 
@@ -60,7 +77,11 @@ jobs:
     name: Deploy to GitHub Pages
     needs: build
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

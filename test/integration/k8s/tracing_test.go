@@ -49,7 +49,7 @@ var _ = Describe("Tracing", func() {
 
 		jobID := fmt.Sprintf("tracing-test-job-%d", GinkgoParallelProcess())
 		err := coretracing.WrapErr(ctx, "mcp.schedule_agent_job", func(ctx context.Context) error {
-			return h.ScheduleAgentJob(ctx, jobID, "acme", "busybox:latest", "", 60)
+			return h.ScheduleAgentJob(ctx, jobID, "tracing-tenant", "busybox:latest", "", 60)
 		})
 		Expect(err).NotTo(HaveOccurred())
 

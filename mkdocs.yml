@@ -144,3 +144,7 @@ extra:
 
 docs_dir: docs
 site_dir: site
+
+# Internal design notes; kept in the repo, not published.
+exclude_docs: |
+  superpowers/

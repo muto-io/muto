@@ -5,9 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
+	"github.com/cloudfoundry/go-cfclient/v3/resource"
 	"github.com/muto-io/muto/core/agent"
 )
 
@@ -35,6 +35,12 @@ func NewCFAdapter(client CFClient, config CFAdapterConfig) *CFAdapter {
 
 // SpawnAgent resolves the tenant's CF space, ensures a runner app exists, then
 // starts a one-off task on that app.
+//
+// Unlike K8sAdapter.SpawnAgent, this is not idempotent on retry: RunTask always
+// returns a fresh task GUID. Callers must record the GUID and not spawn again;
+// if recording it fails (e.g. the operator crashes first), the task is left
+// untracked. Fixing that needs a CFClient capability to find an existing
+// non-terminal task by name, which does not exist today.
 func (a *CFAdapter) SpawnAgent(ctx context.Context, spec *agent.Spec) (string, error) {
 	if len(spec.Agents) == 0 {
 		return "", fmt.Errorf("no agents in spec")
@@ -62,14 +68,46 @@ func (a *CFAdapter) SpawnAgent(ctx context.Context, spec *agent.Spec) (string, e
 	return task.GUID, nil
 }
 
-// TerminateAgent cancels the CF task identified by agentID. Errors from
-// already-terminal tasks are silently swallowed.
+// TerminateAgent cancels the CF task identified by agentID. Cancelling a task
+// that has finished, is already canceling or no longer exists is not an error.
 func (a *CFAdapter) TerminateAgent(ctx context.Context, agentID string) error {
 	err := a.client.CancelTask(ctx, agentID)
-	if err != nil && isTerminalTaskError(err) {
+	if err == nil {
+		return nil
+	}
+	// Ask for the task's state instead of matching error text: unrelated
+	// errors (e.g. "tls: failed to verify certificate") must not pass.
+	if ev, statusErr := a.checkTaskStatus(ctx, agentID); statusErr == nil && ev != nil {
 		return nil
 	}
 	return err
+}
+
+// AgentStatus returns nil, nil while the CF task is still running, or a
+// terminal event once it reaches SUCCEEDED/FAILED/CANCELING.
+func (a *CFAdapter) AgentStatus(ctx context.Context, agentID string) (*agent.Event, error) {
+	return a.checkTaskStatus(ctx, agentID)
+}
+
+// checkTaskStatus fetches the CF task and returns a terminal event once it
+// has finished (including a task that no longer exists, which is treated as a
+// failure), or nil while it is still running.
+func (a *CFAdapter) checkTaskStatus(ctx context.Context, agentID string) (*agent.Event, error) {
+	task, err := a.client.GetTask(ctx, agentID)
+	if err != nil {
+		// A pruned task, or one whose app or space was deleted, never returns.
+		if resource.IsResourceNotFoundError(err) {
+			return &agent.Event{AgentID: agentID, Type: agent.EventFailed, Message: err.Error()}, nil
+		}
+		return nil, err
+	}
+	switch task.State {
+	case "SUCCEEDED":
+		return &agent.Event{AgentID: agentID, Type: agent.EventCompleted}, nil
+	case "FAILED", "CANCELING":
+		return &agent.Event{AgentID: agentID, Type: agent.EventFailed}, nil
+	}
+	return nil, nil
 }
 
 // WatchAgent polls the CF task state and emits a single event when the task
@@ -80,7 +118,7 @@ func (a *CFAdapter) WatchAgent(ctx context.Context, agentID string) (<-chan agen
 	go func() {
 		defer close(ch)
 		for {
-			task, err := a.client.GetTask(ctx, agentID)
+			ev, err := a.checkTaskStatus(ctx, agentID)
 			if err != nil {
 				// Don't report context cancellation as a failure
 				if errors.Is(err, context.Canceled) {
@@ -89,12 +127,8 @@ func (a *CFAdapter) WatchAgent(ctx context.Context, agentID string) (<-chan agen
 				ch <- agent.Event{AgentID: agentID, Type: agent.EventFailed, Message: err.Error()}
 				return
 			}
-			switch task.State {
-			case "SUCCEEDED":
-				ch <- agent.Event{AgentID: agentID, Type: agent.EventCompleted}
-				return
-			case "FAILED", "CANCELING":
-				ch <- agent.Event{AgentID: agentID, Type: agent.EventFailed}
+			if ev != nil {
+				ch <- *ev
 				return
 			}
 			select {
@@ -161,14 +195,4 @@ func (a *CFAdapter) ensureRunnerApp(ctx context.Context, name, spaceGUID, tenant
 		return nil, fmt.Errorf("push runner app: %w", err)
 	}
 	return &cfApp{GUID: pushed.GUID}, nil
-}
-
-// isTerminalTaskError returns true when the error message indicates the task
-// has already reached a terminal state and cancellation is a no-op.
-func isTerminalTaskError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "succeeded") || strings.Contains(msg, "failed")
 }

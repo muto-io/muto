@@ -22,7 +22,7 @@ var _ = Describe("MCP round-trip", func() {
 		sched := scheduler.NewDefaultScheduler(adapter)
 		h := tools.NewHandlers(sched)
 
-		Expect(h.ScheduleAgentJob(ctx, "mcp-test-job", "acme", "busybox:latest", "", 60)).
+		Expect(h.ScheduleAgentJob(ctx, "mcp-test-job", "mcp-tenant", "busybox:latest", "", 60)).
 			To(Succeed())
 
 		Eventually(func(g Gomega) {

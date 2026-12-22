@@ -16,6 +16,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tck3s "github.com/testcontainers/testcontainers-go/modules/k3s"
 
+	k8sadapter "github.com/muto-io/muto/platform/k8s"
 	"github.com/muto-io/muto/platform/k8s/reconcilers"
 	v1alpha1 "github.com/muto-io/muto/platform/k8s/types/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -156,6 +157,10 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 		Skip("Kubernetes cluster not available: " + err.Error())
 	}
 
+	// Match cmd/muto-operator, where ctrl.GetConfig disables client-side rate
+	// limiting; the default 5 QPS would starve the agent status polls.
+	restCfg.QPS = -1
+
 	// Start controller-runtime manager with all three reconcilers registered.
 	mgr, err := ctrl.NewManager(restCfg, ctrl.Options{
 		Scheme: scheme,
@@ -174,9 +179,17 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 		Skip("Kubernetes cluster not available: failed to setup TenantReconciler: " + err.Error())
 	}
 
+	// Like cmd/muto-operator, give the adapter an uncached client: a Pod that
+	// has not reached the cache yet would read as deleted and fail its job.
+	adapterClient, err := client.New(restCfg, client.Options{Scheme: scheme})
+	if err != nil {
+		Skip("Kubernetes cluster not available: failed to create adapter client: " + err.Error())
+	}
+
 	if err := (&reconcilers.AgentJobReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:  mgr.GetClient(),
+		Scheme:  mgr.GetScheme(),
+		Adapter: k8sadapter.NewK8sAdapter(adapterClient, "default"),
 	}).SetupWithManager(mgr); err != nil {
 		Skip("Kubernetes cluster not available: failed to setup AgentJobReconciler: " + err.Error())
 	}

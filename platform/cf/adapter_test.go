@@ -19,6 +19,8 @@ type mockCFClient struct {
 	pushCalls int
 	taskCalls int
 	orgCalls  int
+	getErr    error // returned by GetTask when set
+	cancelErr error // returned by CancelTask when set
 }
 
 func newMockCFClient() *mockCFClient {
@@ -71,6 +73,9 @@ func (m *mockCFClient) RunTask(_ context.Context, _ string, req cf.TaskRequest) 
 }
 
 func (m *mockCFClient) GetTask(_ context.Context, taskGUID string) (*resource.Task, error) {
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
 	if t, ok := m.tasks[taskGUID]; ok {
 		return t, nil
 	}
@@ -78,6 +83,9 @@ func (m *mockCFClient) GetTask(_ context.Context, taskGUID string) (*resource.Ta
 }
 
 func (m *mockCFClient) CancelTask(_ context.Context, taskGUID string) error {
+	if m.cancelErr != nil {
+		return m.cancelErr
+	}
 	if t, ok := m.tasks[taskGUID]; ok {
 		t.State = "CANCELING"
 		return nil
@@ -243,5 +251,96 @@ func TestGUIDCacheHit(t *testing.T) {
 	}
 	if mock.orgCalls != firstOrgCalls {
 		t.Errorf("expected no additional org lookups on cache hit, got %d extra", mock.orgCalls-firstOrgCalls)
+	}
+}
+
+func TestAgentStatusStillRunning(t *testing.T) {
+	mock, adapter := setupMock()
+	task := &resource.Task{State: "RUNNING"}
+	task.GUID = "task-running-status"
+	mock.tasks["task-running-status"] = task
+
+	ev, err := adapter.AgentStatus(context.Background(), "task-running-status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev != nil {
+		t.Fatalf("expected nil event for a running task, got %v", ev)
+	}
+}
+
+func TestAgentStatusSucceeded(t *testing.T) {
+	mock, adapter := setupMock()
+	task := &resource.Task{State: "SUCCEEDED"}
+	task.GUID = "task-status-done"
+	mock.tasks["task-status-done"] = task
+
+	ev, err := adapter.AgentStatus(context.Background(), "task-status-done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev == nil || ev.Type != agent.EventCompleted {
+		t.Fatalf("expected EventCompleted, got %v", ev)
+	}
+}
+
+func TestAgentStatusFailed(t *testing.T) {
+	mock, adapter := setupMock()
+	task := &resource.Task{State: "FAILED"}
+	task.GUID = "task-status-fail"
+	mock.tasks["task-status-fail"] = task
+
+	ev, err := adapter.AgentStatus(context.Background(), "task-status-fail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev == nil || ev.Type != agent.EventFailed {
+		t.Fatalf("expected EventFailed, got %v", ev)
+	}
+}
+
+func TestAgentStatusCanceling(t *testing.T) {
+	mock, adapter := setupMock()
+	task := &resource.Task{State: "CANCELING"}
+	task.GUID = "task-status-canceling"
+	mock.tasks["task-status-canceling"] = task
+
+	ev, err := adapter.AgentStatus(context.Background(), "task-status-canceling")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev == nil || ev.Type != agent.EventFailed {
+		t.Fatalf("expected EventFailed, got %v", ev)
+	}
+}
+
+func TestPrunedTaskIsTerminal(t *testing.T) {
+	mock, adapter := setupMock()
+	mock.getErr = fmt.Errorf("get task: %w", resource.NewResourceNotFoundError())
+	mock.cancelErr = fmt.Errorf("cancel task: %w", resource.NewResourceNotFoundError())
+
+	ev, err := adapter.AgentStatus(context.Background(), "pruned")
+	if err != nil || ev == nil || ev.Type != agent.EventFailed {
+		t.Fatalf("expected EventFailed, got %v, %v", ev, err)
+	}
+	if err := adapter.TerminateAgent(context.Background(), "pruned"); err != nil {
+		t.Fatalf("expected terminating a pruned task to succeed, got %v", err)
+	}
+}
+
+func TestTerminateAgentCancelErrorDependsOnTaskState(t *testing.T) {
+	mock, adapter := setupMock()
+	task := &resource.Task{State: "RUNNING"}
+	task.GUID = "task-cancel-err"
+	mock.tasks[task.GUID] = task
+
+	mock.cancelErr = fmt.Errorf("tls: failed to verify certificate")
+	if err := adapter.TerminateAgent(context.Background(), task.GUID); err == nil {
+		t.Fatal("expected the error while the task is still running")
+	}
+
+	task.State = "SUCCEEDED"
+	if err := adapter.TerminateAgent(context.Background(), task.GUID); err != nil {
+		t.Fatalf("expected nil for a finished task, got %v", err)
 	}
 }

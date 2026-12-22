@@ -83,7 +83,7 @@ Builds and deploys documentation to GitHub Pages.
 **Steps:**
 
 1. **Checkout** - Clone repository
-2. **Setup Python** - Install Python 3.11
+2. **Setup Python** - Install Python 3.14
 3. **Install dependencies** - `pip install -r docs-requirements.txt`
 4. **Collect CI/CD health metrics** - `scripts/ci-health/collect.py` writes `data.json` for the dashboard (non-blocking: a failure leaves the dashboard in its "unavailable" state)
 5. **Build docs** - `mkdocs build`

@@ -75,20 +75,33 @@ Runs end-to-end tests against live platforms.
 Builds and deploys documentation to GitHub Pages.
 
 **Triggers:**
-- Push to main branch (if docs/ changed)
+- Push to main branch (if docs/, `scripts/ci-health/` or the workflow changed)
+- Pull requests touching `docs/`, `scripts/ci-health/` or the workflow (build only, no deploy; metrics are not collected)
+- Daily schedule (06:00 UTC) to refresh the CI/CD health dashboard
 - Manual trigger
 
 **Steps:**
 
 1. **Checkout** - Clone repository
-2. **Setup Python** - Install Python 3.11
+2. **Setup Python** - Install Python 3.14
 3. **Install dependencies** - `pip install -r docs-requirements.txt`
-4. **Build docs** - `mkdocs build`
-5. **Add .nojekyll** - Disable Jekyll processing
-6. **Upload artifact** - Save built site
-7. **Deploy to Pages** - GitHub Pages deployment
+4. **Collect CI/CD health metrics** - `scripts/ci-health/collect.py` writes `data.json` for the dashboard (non-blocking: a failure leaves the dashboard in its "unavailable" state)
+5. **Build docs** - `mkdocs build`
+6. **Add .nojekyll** - Disable Jekyll processing
+7. **Upload artifact** - Save built site
+8. **Deploy to Pages** - GitHub Pages deployment (main branch only, never for pull requests)
 
 **Output:** Deployed to `muto-io.github.io/muto`
+
+### CI Failure Notify Workflow (`.github/workflows/ci-failure-notify.yaml`)
+
+Posts failures and recoveries of `CI`, `E2E Tests`, `Release` and the Pages build to Slack.
+
+**Triggers:**
+- `workflow_run` completion of the workflows above (pull-request runs are skipped)
+- Manual trigger, which sends a test message to verify the webhook
+
+Requires the `SLACK_WEBHOOK_URL` repository secret; without it the job logs a notice and exits. A failure that a newer passing run has already superseded is not reported. The logic lives in `scripts/ci-health/notify.py` and is covered by the `ci-health-test` job in `ci.yml` (`python -m unittest discover -s scripts/ci-health`). See [CI/CD Health](../operations/ci-health.md) for the dashboard.
 
 ### Dependabot Workflow (`.github/workflows/dependabot-auto-merge.yml`)
 

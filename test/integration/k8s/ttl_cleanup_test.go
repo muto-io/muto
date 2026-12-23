@@ -29,11 +29,11 @@ var _ = Describe("AgentJob TTL cleanup", func() {
 
 	BeforeEach(func() {
 		testCounter = nextCounter(&testCounter)
-		nsName := fmt.Sprintf("ttl-test-%d", testCounter)
-		tenantName := fmt.Sprintf("ttl-tenant-%d", testCounter)
+		nsName := uniqueName(fmt.Sprintf("ttl-test-%d", testCounter))
+		tenantName := uniqueName(fmt.Sprintf("ttl-tenant-%d", testCounter))
 
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		createForSpec(ctx, ns)
 
 		tenant = &v1alpha1.Tenant{
 			ObjectMeta: metav1.ObjectMeta{Name: tenantName},
@@ -43,7 +43,7 @@ var _ = Describe("AgentJob TTL cleanup", func() {
 				MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 			},
 		}
-		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+		createForSpec(ctx, tenant)
 
 		job = &v1alpha1.AgentJob{
 			ObjectMeta: metav1.ObjectMeta{Name: "ttl-job", Namespace: nsName},
@@ -55,11 +55,6 @@ var _ = Describe("AgentJob TTL cleanup", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, job)).To(Succeed())
-	})
-
-	AfterEach(func() {
-		_ = k8sClient.Delete(ctx, tenant)
-		_ = k8sClient.Delete(ctx, ns)
 	})
 
 	It("deletes the AgentJob after TTL expires", func() {

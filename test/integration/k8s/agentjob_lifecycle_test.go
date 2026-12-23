@@ -32,19 +32,19 @@ var _ = Describe("AgentJob", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("lifecycle-test-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("lifecycle-test-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			createForSpec(ctx, ns)
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("test-%d", testCounter)},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("test-%d", testCounter))},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			createForSpec(ctx, tenant)
 
 			job = &v1alpha1.AgentJob{
 				ObjectMeta: metav1.ObjectMeta{Name: "lifecycle-job", Namespace: nsName},
@@ -57,12 +57,6 @@ var _ = Describe("AgentJob", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, job)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			_ = k8sClient.Delete(ctx, job)
-			_ = k8sClient.Delete(ctx, tenant)
-			_ = k8sClient.Delete(ctx, ns)
 		})
 
 		It("transitions to Running phase", func() {

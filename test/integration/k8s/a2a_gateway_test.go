@@ -36,8 +36,8 @@ var _ = Describe("A2A Gateway Lifecycle", func() {
 
 	BeforeEach(func() {
 		testCounter = nextCounter(&testCounter)
-		tenantName = fmt.Sprintf("a2a-tenant-%d", testCounter)
-		tenantNS = fmt.Sprintf("a2a-ns-%d", testCounter)
+		tenantName = uniqueName(fmt.Sprintf("a2a-tenant-%d", testCounter))
+		tenantNS = uniqueName(fmt.Sprintf("a2a-ns-%d", testCounter))
 	})
 
 	AfterEach(func() {
@@ -159,7 +159,7 @@ var _ = Describe("A2A Gateway Lifecycle", func() {
 				MessageBus:    v1alpha1.TenantBusSpec{Type: "a2a", Dedicated: true},
 			},
 		}
-		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+		createForSpec(ctx, tenant)
 
 		By("waiting for TenantStatus.Ready")
 		Eventually(func(g Gomega) {
@@ -198,7 +198,7 @@ var _ = Describe("A2A Gateway Lifecycle", func() {
 				MessageBus:    v1alpha1.TenantBusSpec{Type: "a2a", Dedicated: true},
 			},
 		}
-		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+		createForSpec(ctx, tenant)
 
 		By("waiting for tenant ready")
 		Eventually(func(g Gomega) {

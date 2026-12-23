@@ -26,26 +26,17 @@ var _ = Describe("Helm Deployment", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			helmNS = fmt.Sprintf("muto-helm-test-%d", testCounter)
+			helmNS = uniqueName(fmt.Sprintf("muto-helm-test-%d", testCounter))
 
 			// Create namespace for the operator
 			ns := &corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{Name: helmNS},
 			}
-			err := k8sClient.Create(ctx, ns)
-			Expect(err).To(Or(Succeed(), MatchError(ContainSubstring("already exists"))))
+			createForSpec(ctx, ns)
 
 			// The testEnv BeforeSuite already deployed CRDs and started the manager
 			// with all three reconcilers (Tenant, AgentJob, AgentFleet)
 			// This test verifies the same reconcilers work with Helm-like resources
-		})
-
-		AfterEach(func() {
-			// Cleanup: delete the test namespace
-			ns := &corev1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{Name: helmNS},
-			}
-			_ = k8sClient.Delete(ctx, ns)
 		})
 
 		It("should have CRDs installed", func() {
@@ -67,7 +58,7 @@ var _ = Describe("Helm Deployment", func() {
 
 		It("should allow creating Tenant resources", func() {
 			// Tenant is cluster-scoped, so the name must be unique across
-			tenantName := fmt.Sprintf("helm-tenant-test-%d", GinkgoParallelProcess())
+			tenantName := uniqueName(fmt.Sprintf("helm-tenant-test-%d", GinkgoParallelProcess()))
 			tenant := &v1alpha1.Tenant{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      tenantName,
@@ -79,7 +70,7 @@ var _ = Describe("Helm Deployment", func() {
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			createForSpec(ctx, tenant)
 
 			// Verify we can retrieve it
 			retrieved := &v1alpha1.Tenant{}
@@ -95,7 +86,7 @@ var _ = Describe("Helm Deployment", func() {
 			// First create cluster-scoped tenant
 			tenant := &v1alpha1.Tenant{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      fmt.Sprintf("helm-job-tenant-%d", GinkgoParallelProcess()),
+					Name:      uniqueName(fmt.Sprintf("helm-job-tenant-%d", GinkgoParallelProcess())),
 					Namespace: helmNS,
 				},
 				Spec: v1alpha1.TenantSpec{
@@ -104,7 +95,7 @@ var _ = Describe("Helm Deployment", func() {
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			createForSpec(ctx, tenant)
 
 			// Create an AgentJob
 			job := &v1alpha1.AgentJob{
@@ -145,7 +136,7 @@ var _ = Describe("Helm Deployment", func() {
 			// Create a complete set of resources and verify reconciliation.
 			tenant := &v1alpha1.Tenant{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      fmt.Sprintf("helm-reconcile-tenant-%d", GinkgoParallelProcess()),
+					Name:      uniqueName(fmt.Sprintf("helm-reconcile-tenant-%d", GinkgoParallelProcess())),
 					Namespace: helmNS,
 				},
 				Spec: v1alpha1.TenantSpec{
@@ -154,7 +145,7 @@ var _ = Describe("Helm Deployment", func() {
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			createForSpec(ctx, tenant)
 
 			// Create a job
 			job := &v1alpha1.AgentJob{

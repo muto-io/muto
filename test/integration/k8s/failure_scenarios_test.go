@@ -81,19 +81,23 @@ var _ = Describe("Failure Scenarios", func() {
 
 			pod := &podList.Items[0]
 
+			// Evict a running agent, which then exits 0 on SIGTERM.
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), pod)).To(Succeed())
+				g.Expect(pod.Status.Phase).To(Equal(corev1.PodRunning))
+			}).WithTimeout(2 * time.Minute).WithPolling(500 * time.Millisecond).Should(Succeed())
+
 			// Delete the pod (simulate eviction)
 			Expect(k8sClient.Delete(ctx, pod)).To(Succeed())
 
-			// The job should remain in Running state (operator will not automatically recreate pods)
-			// This is expected behavior - the scheduler is responsible for spawning new instances
+			// Losing an unfinished agent fails the job; Pods are not recreated.
 			Eventually(func(g Gomega) {
 				updated := &v1alpha1.AgentJob{}
 				g.Expect(k8sClient.Get(ctx, client.ObjectKey{
 					Name: job.Name, Namespace: nsName,
 				}, updated)).To(Succeed())
-				// Job should still exist and not be in Failed state due to pod deletion
-				g.Expect(updated.Status.Phase).NotTo(Equal("Failed"))
-			}).WithTimeout(10 * time.Second).Should(Succeed())
+				g.Expect(updated.Status.Phase).To(Equal("Failed"))
+			}).WithTimeout(60 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 		})
 
 		It("should handle pod creation failure gracefully", func() {

@@ -151,6 +151,12 @@ spec:
                 items:
                   type: string
                 type: array
+              agentResults:
+                additionalProperties:
+                  type: string
+                description: AgentResults maps each finished agent ID to "Succeeded"
+                  or "Failed".
+                type: object
               completedAt:
                 description: CompletedAt is the time the job reached a terminal phase.
                 format: date-time

@@ -5,7 +5,6 @@ package cf_test
 import (
 	"fmt"
 	"sync"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -29,12 +28,7 @@ var _ = Describe("CF Failure Scenarios", func() {
 			spaceName = cfHelper.NextSpace()
 			tenantName = cfHelper.NextTenant()
 
-			space, err := cfCluster.Client.GetSpaceByName(ctx, cfTestOrgGUID, spaceName)
-			if err == nil {
-				spaceGUID = space.GUID
-			} else {
-				Skip("test space " + spaceName + " not found")
-			}
+			spaceGUID = testSpace(spaceName)
 		})
 
 		It("should handle task timeout gracefully", func() {
@@ -45,7 +39,7 @@ var _ = Describe("CF Failure Scenarios", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run a task that would timeout (sleep for a very long time)
@@ -58,14 +52,20 @@ var _ = Describe("CF Failure Scenarios", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// Cancel the running task to simulate timeout handling
-			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "RUNNING", 10*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "RUNNING", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 			err = cfCluster.Client.CancelTask(ctx, task.GUID)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify task reaches terminal state
-			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "CANCELING", 10*time.Second)
-			Expect(err).NotTo(HaveOccurred())
+			// CANCELING is short-lived: a real CF moves on to FAILED.
+			Eventually(func() (string, error) {
+				t, err := cfCluster.Client.GetTask(ctx, task.GUID)
+				if err != nil {
+					return "", err
+				}
+				return string(t.State), nil
+			}, taskTimeout, "200ms").Should(BeElementOf("CANCELING", "FAILED"))
 		})
 
 		It("should recover from task crashes", func() {
@@ -76,7 +76,7 @@ var _ = Describe("CF Failure Scenarios", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run a task that crashes
@@ -89,7 +89,7 @@ var _ = Describe("CF Failure Scenarios", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify task reaches FAILED state
-			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "FAILED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "FAILED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
@@ -101,7 +101,7 @@ var _ = Describe("CF Failure Scenarios", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run a task with an invalid command
@@ -114,7 +114,7 @@ var _ = Describe("CF Failure Scenarios", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify task fails
-			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "FAILED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "FAILED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
@@ -126,21 +126,21 @@ var _ = Describe("CF Failure Scenarios", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run a task with severe memory constraints
 			taskReq := cf.TaskRequest{
 				Name:       fmt.Sprintf("%s-oom-task", tenantName),
-				Command:    "yes | tr -d ' ' > /dev/null",
-				MemoryInMB: 32, // Very small memory limit
+				Command:    "tail /dev/zero", // buffers until the limit is hit
+				MemoryInMB: 32,               // Very small memory limit
 			}
 
 			task, err := cfCluster.Client.RunTask(ctx, app.GUID, taskReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify task fails (due to memory constraints)
-			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "FAILED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "FAILED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
@@ -152,7 +152,7 @@ var _ = Describe("CF Failure Scenarios", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Create many tasks concurrently
@@ -188,7 +188,7 @@ var _ = Describe("CF Failure Scenarios", func() {
 
 			// Verify each task fails
 			for _, taskGUID := range taskGUIDs {
-				err := WaitForTaskState(ctx, cfCluster.Client, taskGUID, "FAILED", 30*time.Second)
+				err := WaitForTaskState(ctx, cfCluster.Client, taskGUID, "FAILED", taskTimeout)
 				Expect(err).NotTo(HaveOccurred())
 			}
 		})

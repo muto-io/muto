@@ -74,7 +74,7 @@ metadata:
 
 **`agents[].image`** (string)
 - **Required**: yes (on Kubernetes)
-- **Description**: Container image to run on Kubernetes (ignored on CloudFoundry)
+- **Description**: Container image of the agent. On Cloud Foundry it is pushed as a Docker app, unless a staged app `muto-<tenant>-<role>` exists (see [deploy/cf](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md#agent-runner-apps))
 - **Format**: Docker image reference (registry/name:tag)
 - **Example**: `"gcr.io/myorg/data-processor:v1.2.3"`
 

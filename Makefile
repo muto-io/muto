@@ -2,6 +2,7 @@ CONTROLLER_GEN ?= go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.17.3
 REGISTRY       ?= ghcr.io/muto-io
 VERSION        ?= $(shell git describe --tags --always --dirty)
 BINARY_DIR     := bin
+CF_TEST_TIMEOUT ?= 10m
 SHELL          := /bin/bash
 
 .PHONY: generate build test-unit test-integration test-integration-k8s test-integration-cf test-e2e test-profile kind-up kind-down docker-build docker-push
@@ -24,7 +25,7 @@ test-integration-k8s:
 
 test-integration-cf:
 	mkdir -p test-results/cf
-	go run github.com/onsi/ginkgo/v2/ginkgo -p -tags=integration -v -timeout=10m -json-report=report.json -output-dir=$(CURDIR)/test-results/cf ./test/integration/cf | tee test-results/cf/results.log; exit $${PIPESTATUS[0]}
+	go run github.com/onsi/ginkgo/v2/ginkgo -p -tags=integration -v -timeout=$(CF_TEST_TIMEOUT) -json-report=report.json -output-dir=$(CURDIR)/test-results/cf ./test/integration/cf | tee test-results/cf/results.log; exit $${PIPESTATUS[0]}
 
 test-integration:
 	go test ./test/integration/... -tags integration -v -timeout 20m

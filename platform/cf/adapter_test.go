@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	cfclient "github.com/cloudfoundry/go-cfclient/v3/client"
 	"github.com/cloudfoundry/go-cfclient/v3/resource"
 	"github.com/muto-io/muto/core/agent"
 	"github.com/muto-io/muto/platform/cf"
@@ -18,6 +19,9 @@ type mockCFClient struct {
 	orgs      map[string]*resource.Organization
 	spaces    map[string]*resource.Space
 	pushCalls int
+	pushes    []cf.PushRequest
+	droplets  map[string]bool // app GUIDs with a staged droplet
+	appErr    error           // returned by GetAppByName when set
 	taskCalls int
 	orgCalls  int
 	getErr    error // returned by GetTask when set
@@ -27,10 +31,11 @@ type mockCFClient struct {
 
 func newMockCFClient() *mockCFClient {
 	return &mockCFClient{
-		apps:   make(map[string]*resource.App),
-		tasks:  make(map[string]*resource.Task),
-		orgs:   make(map[string]*resource.Organization),
-		spaces: make(map[string]*resource.Space),
+		apps:     make(map[string]*resource.App),
+		tasks:    make(map[string]*resource.Task),
+		orgs:     make(map[string]*resource.Organization),
+		spaces:   make(map[string]*resource.Space),
+		droplets: make(map[string]bool),
 	}
 }
 
@@ -51,15 +56,19 @@ func (m *mockCFClient) GetSpaceByName(_ context.Context, orgGUID, name string) (
 }
 
 func (m *mockCFClient) GetAppByName(_ context.Context, name, spaceGUID string) (*resource.App, error) {
+	if m.appErr != nil {
+		return nil, m.appErr
+	}
 	key := name + ":" + spaceGUID
 	if a, ok := m.apps[key]; ok {
 		return a, nil
 	}
-	return nil, fmt.Errorf("app %q not found", name)
+	return nil, fmt.Errorf("app %q: %w", name, cfclient.ErrNoResultsReturned)
 }
 
 func (m *mockCFClient) PushApp(_ context.Context, req cf.PushRequest) (*resource.App, error) {
 	m.pushCalls++
+	m.pushes = append(m.pushes, req)
 	app := &resource.App{Name: req.Name}
 	app.GUID = "app-" + req.Name
 	m.apps[req.Name+":"+req.SpaceGUID] = app
@@ -72,6 +81,10 @@ func (m *mockCFClient) RunTask(_ context.Context, _ string, req cf.TaskRequest) 
 	task.GUID = "task-" + req.Name
 	m.tasks[task.GUID] = task
 	return task, nil
+}
+
+func (m *mockCFClient) HasDroplet(_ context.Context, appGUID string) (bool, error) {
+	return m.droplets[appGUID], nil
 }
 
 func (m *mockCFClient) FindTaskByName(_ context.Context, _, name string) (*resource.Task, error) {
@@ -148,23 +161,55 @@ func TestSpawnAgentRunnerExists(t *testing.T) {
 	}
 }
 
-func TestSpawnAgentRunnerMissing(t *testing.T) {
-	mock, adapter := setupMock()
+func imageSpec(image string) *agent.Spec {
+	return &agent.Spec{
+		TenantRef: "acme",
+		Agents:    []agent.AgentRole{{Role: "worker", Image: image, Command: "run-agent"}},
+	}
+}
 
-	spec := &agent.Spec{
-		TenantRef:  "acme",
-		Agents:     []agent.AgentRole{{Role: "worker", Command: "run-agent", MaxReplicas: 1}},
-		MessageBus: agent.MessageBusConfig{Topic: "tenant.acme.job1"},
-	}
-	_, err := adapter.SpawnAgent(context.Background(), spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if mock.pushCalls != 1 {
-		t.Errorf("expected 1 push, got %d", mock.pushCalls)
+func TestSpawnAgentPushesImage(t *testing.T) {
+	mock, adapter := setupMock()
+	spawn(t, adapter, imageSpec("busybox:1"))
+
+	if len(mock.pushes) != 1 || mock.pushes[0].DockerImage != "busybox:1" {
+		t.Fatalf("expected a push of busybox:1, got %+v", mock.pushes)
 	}
 	if mock.taskCalls != 1 {
 		t.Errorf("expected 1 task, got %d", mock.taskCalls)
+	}
+}
+
+// PushApp finishes a half-done push, so it must run even if the app exists.
+func TestSpawnAgentPushesImageEveryTime(t *testing.T) {
+	mock, adapter := setupMock()
+	spawn(t, adapter, imageSpec("busybox:1"))
+	spawn(t, adapter, imageSpec("busybox:1"))
+
+	if len(mock.pushes) != 2 || mock.pushes[0].Name != mock.pushes[1].Name {
+		t.Fatalf("expected two pushes of one app, got %+v", mock.pushes)
+	}
+}
+
+func TestSpawnAgentUsesOneRunnerPerImage(t *testing.T) {
+	mock, adapter := setupMock()
+	spawn(t, adapter, imageSpec("busybox:1"))
+	spawn(t, adapter, imageSpec("busybox:2"))
+
+	if mock.pushes[0].Name == mock.pushes[1].Name {
+		t.Errorf("both images share the runner app %q", mock.pushes[0].Name)
+	}
+}
+
+func TestSpawnAgentNoImageNoRunner(t *testing.T) {
+	mock, adapter := setupMock()
+
+	_, err := adapter.SpawnAgent(context.Background(), imageSpec(""))
+	if err == nil || !strings.Contains(err.Error(), "muto-acme-worker") {
+		t.Fatalf("expected an error naming the missing runner app, got %v", err)
+	}
+	if mock.pushCalls != 0 || mock.taskCalls != 0 {
+		t.Errorf("expected no push and no task, got %d and %d", mock.pushCalls, mock.taskCalls)
 	}
 }
 
@@ -359,6 +404,61 @@ func TestTerminateAgentCancelErrorDependsOnTaskState(t *testing.T) {
 	}
 }
 
+// addRunner provisions the runner app that specs without an image rely on.
+func addRunner(mock *mockCFClient) {
+	app := &resource.App{Name: "muto-acme-worker"}
+	app.GUID = "app-existing"
+	mock.apps["muto-acme-worker:space-acme"] = app
+}
+
+func TestSpawnAgentPrefersStagedRunnerOverImage(t *testing.T) {
+	mock, adapter := setupMock()
+	addRunner(mock)
+	mock.droplets["app-existing"] = true
+	spawn(t, adapter, imageSpec("busybox:1"))
+
+	if mock.pushCalls != 0 || mock.taskCalls != 1 {
+		t.Errorf("expected the existing runner to be used, got %d pushes", mock.pushCalls)
+	}
+}
+
+// An app that was never staged cannot run tasks.
+func TestSpawnAgentIgnoresUnstagedRunnerWithImage(t *testing.T) {
+	mock, adapter := setupMock()
+	addRunner(mock)
+	spawn(t, adapter, imageSpec("busybox:1"))
+
+	if mock.pushCalls != 1 {
+		t.Errorf("expected the image to be pushed, got %d pushes", mock.pushCalls)
+	}
+}
+
+func TestSpawnAgentLookupOutageIsNotAMissingRunner(t *testing.T) {
+	for _, image := range []string{"", "busybox:1"} {
+		mock, adapter := setupMock()
+		mock.appErr = fmt.Errorf("503 service unavailable")
+		_, err := adapter.SpawnAgent(context.Background(), imageSpec(image))
+		if err == nil || !strings.Contains(err.Error(), "503") || strings.Contains(err.Error(), "must already exist") {
+			t.Errorf("image %q: expected the lookup error, got %v", image, err)
+		}
+		if mock.pushCalls != 0 {
+			t.Errorf("image %q: pushed despite the failed lookup", image)
+		}
+	}
+}
+
+func TestSpawnAgentReusesTaskAfterImageChange(t *testing.T) {
+	mock, adapter := setupMock()
+	spec := namedSpec()
+	spec.Agents[0].Image = "busybox:1"
+	first := spawn(t, adapter, spec)
+	spec.Agents[0].Image = "busybox:2"
+
+	if again := spawn(t, adapter, spec); again != first || mock.taskCalls != 1 || mock.pushCalls != 1 {
+		t.Errorf("expected task %q reused without a push, got %q, %d tasks, %d pushes", first, again, mock.taskCalls, mock.pushCalls)
+	}
+}
+
 // namedSpec is a spec as the AgentJob reconciler sends it.
 func namedSpec() *agent.Spec {
 	return &agent.Spec{
@@ -382,6 +482,7 @@ func TestSpawnAgentReusesTaskOnRetry(t *testing.T) {
 	for _, state := range []string{"RUNNING", "SUCCEEDED", "FAILED"} {
 		t.Run(state, func(t *testing.T) {
 			mock, adapter := setupMock()
+			addRunner(mock)
 			first := spawn(t, adapter, namedSpec())
 			mock.tasks[first].State = state
 
@@ -400,6 +501,7 @@ func TestSpawnAgentReusesTaskOnRetry(t *testing.T) {
 
 func TestSpawnAgentNewJobUIDStartsNewTask(t *testing.T) {
 	mock, adapter := setupMock()
+	addRunner(mock)
 	spawn(t, adapter, namedSpec())
 	spec := namedSpec()
 	spec.JobUID = "uid-2"
@@ -411,6 +513,7 @@ func TestSpawnAgentNewJobUIDStartsNewTask(t *testing.T) {
 
 func TestSpawnAgentLookupErrorStartsNoTask(t *testing.T) {
 	mock, adapter := setupMock()
+	addRunner(mock)
 	mock.findErr = fmt.Errorf("cf unavailable")
 	if _, err := adapter.SpawnAgent(context.Background(), namedSpec()); err == nil {
 		t.Fatal("expected the lookup error")
@@ -428,6 +531,7 @@ func TestSpawnAgentWithoutIdentityAlwaysRuns(t *testing.T) {
 	for label, strip := range cases {
 		t.Run(label, func(t *testing.T) {
 			mock, adapter := setupMock()
+			addRunner(mock)
 			mock.findErr = fmt.Errorf("must not be looked up")
 			spec := namedSpec()
 			strip(spec)
@@ -445,6 +549,7 @@ func TestSpawnAgentWithoutIdentityAlwaysRuns(t *testing.T) {
 
 func TestSpawnAgentReusesTaskAfterCommandChange(t *testing.T) {
 	mock, adapter := setupMock()
+	addRunner(mock)
 	first := spawn(t, adapter, namedSpec())
 	spec := namedSpec()
 	spec.Agents[0].Command = "other"
@@ -455,6 +560,7 @@ func TestSpawnAgentReusesTaskAfterCommandChange(t *testing.T) {
 
 func TestSpawnAgentTaskNameHasNoComma(t *testing.T) {
 	mock, adapter := setupMock()
+	addRunner(mock)
 	spec := namedSpec()
 	spec.Name = "job-a,b"
 	id := spawn(t, adapter, spec)
@@ -469,6 +575,7 @@ func TestSpawnAgentTaskNameHasNoComma(t *testing.T) {
 
 func TestSpawnAgentTaskNameHasNoPercent(t *testing.T) {
 	mock, adapter := setupMock()
+	addRunner(mock)
 	spec := namedSpec()
 	spec.Name = "job-a%41"
 	id := spawn(t, adapter, spec)
@@ -479,6 +586,7 @@ func TestSpawnAgentTaskNameHasNoPercent(t *testing.T) {
 
 func TestSpawnAgentLongTaskName(t *testing.T) {
 	mock, adapter := setupMock()
+	addRunner(mock)
 	for _, suffix := range []string{"a", "b"} {
 		spec := namedSpec()
 		spec.Name = strings.Repeat("x", 299) + suffix

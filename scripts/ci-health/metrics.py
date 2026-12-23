@@ -11,15 +11,13 @@ DEFAULT_BRANCH = "main"
 DEPENDABOT_LOGIN = "dependabot[bot]"
 
 # Workflow name -> job names whose pass rate is tracked (the `name:` of each job).
-# The Cloud Foundry jobs are deliberately absent: their test steps run with
-# continue-on-error, so the job conclusion is always "success" and would pin
-# the dashboard at 100%.
 TEST_JOBS = {
     "CI": (
         "Unit Tests",
         "Integration Tests (K8s)",
+        "Integration Tests (Cloud Foundry)",
     ),
-    "E2E Tests": ("Kubernetes E2E Tests",),
+    "E2E Tests": ("Kubernetes E2E Tests", "CloudFoundry E2E Tests"),
 }
 
 # Workflows whose runs count towards the success rates (dashboard rows).

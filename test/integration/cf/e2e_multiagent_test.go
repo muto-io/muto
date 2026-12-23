@@ -4,7 +4,6 @@ package cf_test
 
 import (
 	"fmt"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -28,12 +27,7 @@ var _ = Describe("CF Multi-Agent Coordination", func() {
 			spaceName = cfHelper.NextSpace()
 			tenantName = cfHelper.NextTenant()
 
-			space, err := cfCluster.Client.GetSpaceByName(ctx, cfTestOrgGUID, spaceName)
-			if err == nil {
-				spaceGUID = space.GUID
-			} else {
-				Skip("test space " + spaceName + " not found")
-			}
+			spaceGUID = testSpace(spaceName)
 		})
 
 		It("should coordinate tasks with a coordinator role", func() {
@@ -48,7 +42,7 @@ var _ = Describe("CF Multi-Agent Coordination", func() {
 				},
 			}
 
-			coordinatorApp, err := cfCluster.Client.PushApp(ctx, coordinatorReq)
+			coordinatorApp, err := pushApp(ctx, coordinatorReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Create worker app
@@ -62,7 +56,7 @@ var _ = Describe("CF Multi-Agent Coordination", func() {
 				},
 			}
 
-			workerApp, err := cfCluster.Client.PushApp(ctx, workerReq)
+			workerApp, err := pushApp(ctx, workerReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run coordinator task
@@ -90,12 +84,12 @@ var _ = Describe("CF Multi-Agent Coordination", func() {
 			}
 
 			// Verify coordinator completes
-			err = WaitForTaskState(ctx, cfCluster.Client, coordinatorTask.GUID, "SUCCEEDED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, coordinatorTask.GUID, "SUCCEEDED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify all workers complete
 			for _, workerGUID := range workerTaskGUIDs {
-				err := WaitForTaskState(ctx, cfCluster.Client, workerGUID, "SUCCEEDED", 30*time.Second)
+				err := WaitForTaskState(ctx, cfCluster.Client, workerGUID, "SUCCEEDED", taskTimeout)
 				Expect(err).NotTo(HaveOccurred())
 			}
 		})
@@ -108,7 +102,7 @@ var _ = Describe("CF Multi-Agent Coordination", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			workerApp, err := cfCluster.Client.PushApp(ctx, workerReq)
+			workerApp, err := pushApp(ctx, workerReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run a failing worker task
@@ -121,7 +115,7 @@ var _ = Describe("CF Multi-Agent Coordination", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify task fails
-			err = WaitForTaskState(ctx, cfCluster.Client, workerTask.GUID, "FAILED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, workerTask.GUID, "FAILED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
@@ -133,7 +127,7 @@ var _ = Describe("CF Multi-Agent Coordination", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run task with memory constraint
@@ -148,7 +142,7 @@ var _ = Describe("CF Multi-Agent Coordination", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify task completes with constraints
-			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "SUCCEEDED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "SUCCEEDED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 		})
 	})

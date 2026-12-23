@@ -30,12 +30,7 @@ var _ = Describe("CF Stress Testing", func() {
 			spaceName = cfHelper.NextSpace()
 			tenantName = cfHelper.NextTenant()
 
-			space, err := cfCluster.Client.GetSpaceByName(ctx, cfTestOrgGUID, spaceName)
-			if err == nil {
-				spaceGUID = space.GUID
-			} else {
-				Skip("test space " + spaceName + " not found")
-			}
+			spaceGUID = testSpace(spaceName)
 		})
 
 		It("should handle high volume of concurrent task creation", func() {
@@ -47,7 +42,7 @@ var _ = Describe("CF Stress Testing", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Spawn many concurrent tasks
@@ -85,7 +80,7 @@ var _ = Describe("CF Stress Testing", func() {
 			// Wait for at least some tasks to complete
 			completedCount := 0
 			for _, taskGUID := range taskGUIDs {
-				err := WaitForTaskState(ctx, cfCluster.Client, taskGUID, "SUCCEEDED", 30*time.Second)
+				err := WaitForTaskState(ctx, cfCluster.Client, taskGUID, "SUCCEEDED", taskTimeout)
 				if err == nil {
 					completedCount++
 				}
@@ -103,7 +98,7 @@ var _ = Describe("CF Stress Testing", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			taskCount := 10
@@ -159,7 +154,7 @@ var _ = Describe("CF Stress Testing", func() {
 						DockerImage: "busybox:latest",
 					}
 
-					app, err := cfCluster.Client.PushApp(ctx, appReq)
+					app, err := pushApp(ctx, appReq)
 					if err == nil {
 						mu.Lock()
 						appGUIDs = append(appGUIDs, app.GUID)
@@ -199,7 +194,7 @@ var _ = Describe("CF Stress Testing", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			taskCount := 15
@@ -220,7 +215,7 @@ var _ = Describe("CF Stress Testing", func() {
 					task, err := cfCluster.Client.RunTask(ctx, app.GUID, taskReq)
 					if err == nil {
 						// Wait for task to fail
-						failErr := WaitForTaskState(ctx, cfCluster.Client, task.GUID, "FAILED", 30*time.Second)
+						failErr := WaitForTaskState(ctx, cfCluster.Client, task.GUID, "FAILED", taskTimeout)
 						if failErr == nil {
 							atomic.AddInt32(&failureCount, 1)
 						}

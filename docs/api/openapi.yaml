@@ -163,7 +163,9 @@ components:
         image:
           type: string
           description: |
-            Container image to run when deploying on Kubernetes (MUTO_PLATFORM=k8s).
+            Container image of the agent. Required on Kubernetes. On Cloud Foundry
+            it is pushed as a Docker app (needs the diego_docker feature flag),
+            unless a staged app muto-<tenant>-<role> exists.
         command:
           type: string
           description: |

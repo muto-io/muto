@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cloudfoundry/go-cfclient/v3/resource"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/cloudfoundry/go-cfclient/v3/resource"
 
 	"github.com/muto-io/muto/platform/cf"
 )
@@ -29,16 +29,7 @@ var _ = Describe("CF Agent Job Lifecycle", func() {
 			spaceName = cfHelper.NextSpace()
 			tenantName = cfHelper.NextTenant()
 
-			// Create a test space in the org
-			space, err := cfCluster.Client.GetSpaceByName(ctx, cfTestOrgGUID, spaceName)
-			if err == nil {
-				// Space already exists
-				spaceGUID = space.GUID
-			} else {
-				// In a real scenario, would create space via CF API
-				// For now, assume space exists or was created by test setup
-				Skip("test space " + spaceName + " not found")
-			}
+			spaceGUID = testSpace(spaceName)
 		})
 
 		It("should handle job lifecycle transitions", func() {
@@ -54,7 +45,7 @@ var _ = Describe("CF Agent Job Lifecycle", func() {
 				},
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(app).NotTo(BeNil())
 
@@ -69,7 +60,7 @@ var _ = Describe("CF Agent Job Lifecycle", func() {
 			Expect(task).NotTo(BeNil())
 
 			// Verify task transitions to SUCCEEDED
-			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "SUCCEEDED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "SUCCEEDED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify final task state
@@ -86,7 +77,7 @@ var _ = Describe("CF Agent Job Lifecycle", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run a task that fails
@@ -99,7 +90,7 @@ var _ = Describe("CF Agent Job Lifecycle", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify task transitions to FAILED
-			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "FAILED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "FAILED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 
 			finalTask, err := cfCluster.Client.GetTask(ctx, task.GUID)
@@ -115,7 +106,7 @@ var _ = Describe("CF Agent Job Lifecycle", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run a long-running task
@@ -155,7 +146,7 @@ var _ = Describe("CF Agent Job Lifecycle", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run multiple tasks
@@ -175,7 +166,7 @@ var _ = Describe("CF Agent Job Lifecycle", func() {
 
 			// Wait for all tasks to complete
 			for _, taskGUID := range taskGUIDs {
-				err := WaitForTaskState(ctx, cfCluster.Client, taskGUID, "SUCCEEDED", 30*time.Second)
+				err := WaitForTaskState(ctx, cfCluster.Client, taskGUID, "SUCCEEDED", taskTimeout)
 				Expect(err).NotTo(HaveOccurred())
 			}
 		})

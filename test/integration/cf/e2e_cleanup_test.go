@@ -4,7 +4,6 @@ package cf_test
 
 import (
 	"fmt"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -28,12 +27,7 @@ var _ = Describe("CF Resource Cleanup", func() {
 			spaceName = cfHelper.NextSpace()
 			tenantName = cfHelper.NextTenant()
 
-			space, err := cfCluster.Client.GetSpaceByName(ctx, cfTestOrgGUID, spaceName)
-			if err == nil {
-				spaceGUID = space.GUID
-			} else {
-				Skip("test space " + spaceName + " not found")
-			}
+			spaceGUID = testSpace(spaceName)
 		})
 
 		It("should clean up completed tasks", func() {
@@ -44,7 +38,7 @@ var _ = Describe("CF Resource Cleanup", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run a quick task
@@ -57,7 +51,7 @@ var _ = Describe("CF Resource Cleanup", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// Wait for task to complete
-			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "SUCCEEDED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "SUCCEEDED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify task is retrievable after completion
@@ -77,7 +71,7 @@ var _ = Describe("CF Resource Cleanup", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run multiple tasks to verify TTL handling
@@ -97,7 +91,7 @@ var _ = Describe("CF Resource Cleanup", func() {
 
 			// Wait for all tasks to complete
 			for _, taskGUID := range taskGUIDs {
-				err := WaitForTaskState(ctx, cfCluster.Client, taskGUID, "SUCCEEDED", 30*time.Second)
+				err := WaitForTaskState(ctx, cfCluster.Client, taskGUID, "SUCCEEDED", taskTimeout)
 				Expect(err).NotTo(HaveOccurred())
 			}
 
@@ -117,7 +111,7 @@ var _ = Describe("CF Resource Cleanup", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			failedTaskCount := 5
@@ -137,7 +131,7 @@ var _ = Describe("CF Resource Cleanup", func() {
 
 			// Wait for all to fail
 			for _, taskGUID := range failedTaskGUIDs {
-				err := WaitForTaskState(ctx, cfCluster.Client, taskGUID, "FAILED", 30*time.Second)
+				err := WaitForTaskState(ctx, cfCluster.Client, taskGUID, "FAILED", taskTimeout)
 				Expect(err).NotTo(HaveOccurred())
 			}
 
@@ -157,7 +151,7 @@ var _ = Describe("CF Resource Cleanup", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Create a long-running task
@@ -179,7 +173,7 @@ var _ = Describe("CF Resource Cleanup", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// Wait for quick task to complete
-			err = WaitForTaskState(ctx, cfCluster.Client, quickTask.GUID, "SUCCEEDED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, quickTask.GUID, "SUCCEEDED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify running task is still running
@@ -199,7 +193,7 @@ var _ = Describe("CF Resource Cleanup", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			taskCount := 10
@@ -220,7 +214,7 @@ var _ = Describe("CF Resource Cleanup", func() {
 			// Wait for all to complete
 			completedCount := 0
 			for _, taskGUID := range taskGUIDs {
-				err := WaitForTaskState(ctx, cfCluster.Client, taskGUID, "SUCCEEDED", 30*time.Second)
+				err := WaitForTaskState(ctx, cfCluster.Client, taskGUID, "SUCCEEDED", taskTimeout)
 				if err == nil {
 					completedCount++
 				}

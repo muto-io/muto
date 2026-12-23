@@ -41,16 +41,11 @@ make test-integration-k8s
 ### Cloud Foundry E2E Tests
 
 **Setup:**
-- Mocked infrastructure for CI (no real CF required)
-- Can use real CF cluster if secrets configured
-- Gracefully skips when CF credentials missing
+- The `cf-e2e` job deploys [CF on kind](https://github.com/cloudfoundry/k8s-deployment) and runs the suite against it (no secrets needed)
+- Without `CF_E2E_API_URL` the suite uses a mock CF server, as `ci.yml` does
+- With it, a failed connection fails the run
 
-**Environment Variables (Optional for Real CF):**
-```bash
-CF_E2E_API_URL=${{ secrets.CF_API_URL }}
-CF_E2E_USERNAME=${{ secrets.CF_USERNAME }}
-CF_E2E_PASSWORD=${{ secrets.CF_PASSWORD }}
-```
+See [test/integration/README.md](https://github.com/muto-io/muto/blob/main/test/integration/README.md#cloudfoundry-tests-local) to run against a real CF.
 
 **Execution:**
 ```bash
@@ -62,25 +57,16 @@ make test-integration-cf
 ## Performance Baseline
 
 **Kubernetes E2E:** Average 3:58 per run  
-**CloudFoundry E2E:** Average 4:10 per run  
-**Combined Workflow:** ~4 minutes (parallel execution)
+**CloudFoundry E2E:** About 11 minutes per run, mostly deploying CF  
+**Combined Workflow:** About 11 minutes (parallel execution)
 
 **Key Bottlenecks:**
 - K8s: Kind cluster creation (~1m) + tests (~2:30) + cleanup (~0:30)
-- CF: Setup (~0:30) + tests (~3:00) + cleanup (<1m)
+- CF: CF on kind deployment (~7m) + tests (~3m)
 
 ## Known Flakiness Issues
 
-### E2E Test Anomalies
-
-**Issue:** CF E2E runs sometimes complete in <1 minute
-
-**Root Cause:** CF tests skip gracefully when GitHub secrets are missing
-- Tests check for `CF_API_URL`, `CF_USERNAME`, `CF_PASSWORD` secrets
-- When missing, tests skip with success status (intended behavior)
-- This is expected behavior for CI without real CF credentials
-
-**Track:** See Issue #56 for investigation details
+No Cloud Foundry anomalies are currently tracked.
 
 ---
 

@@ -113,7 +113,9 @@ class TestJobPassRatesTest(unittest.TestCase):
             {
                 "Unit Tests",
                 "Integration Tests (K8s)",
+                "Integration Tests (Cloud Foundry)",
                 "Kubernetes E2E Tests",
+                "CloudFoundry E2E Tests",
             },
         )
         self.assertIsNone(result["Unit Tests"]["rate"])

@@ -36,7 +36,7 @@ make test-unit
 # Kubernetes E2E tests (requires Docker and testcontainers)
 make test-integration-k8s
 
-# Cloud Foundry E2E tests (requires CF credentials or mocked setup)
+# Cloud Foundry E2E tests (mock server unless CF_E2E_API_URL is set)
 make test-integration-cf
 
 # All tests
@@ -142,17 +142,11 @@ Tests located in `test/integration/cf/` validate Muto's Cloud Foundry platform a
 #### Running CF Tests
 
 ```bash
-# Using existing CF instance
-export CF_E2E_API_URL=https://api.cf.your-domain.com
-export CF_E2E_USERNAME=admin
-export CF_E2E_PASSWORD=password
 make test-integration-cf
-
-# Run specific test suite
-ginkgo -v --focus="Lifecycle" ./test/integration/cf
-ginkgo -v --focus="Isolation" ./test/integration/cf
-ginkgo -v --focus="Stress" ./test/integration/cf
 ```
+
+This uses a mock CF API. To run against a real Cloud Foundry, including CF on
+kind, see [test/integration/README.md](test/integration/README.md#cloudfoundry-tests-local).
 
 ### Test Helpers and Utilities
 
@@ -180,7 +174,7 @@ The CI workflow runs on every push and pull request:
 2. **Unit Tests** - Fast unit test suite with coverage reporting
 3. **Build** - Compilation verification for binaries and integration tests
 4. **Kubernetes Integration Tests** - Full K8s platform adapter validation
-5. **Cloud Foundry Integration Tests** - CF platform adapter validation (continue-on-error if CF unavailable)
+5. **Cloud Foundry Integration Tests** - CF platform adapter validation against a mock CF API
 6. **Helm Lint** - Chart syntax validation
 
 #### Triggers
@@ -203,17 +197,7 @@ Dedicated workflow for end-to-end testing:
 
 - **Triggers**: PR changes to platform/core/test code, pushes to main, weekly schedule
 - **K8s Tests**: Always run (required for PR approval)
-- **CF Tests**: Run only if CF credentials configured in GitHub secrets
-
-#### Enabling CF Testing in CI
-
-To enable Cloud Foundry testing in GitHub Actions:
-
-1. Navigate to repository Settings → Secrets and variables → Actions
-2. Add these secrets:
-   - `CF_API_URL` - Cloud Foundry API endpoint
-   - `CF_USERNAME` - CF admin username
-   - `CF_PASSWORD` - CF admin password
+- **CF Tests**: Always run, against CF on kind created in the job (no secrets needed)
 
 ### Local CI Simulation
 
@@ -326,13 +310,9 @@ The authoritative code ownership configuration is at [.github/CODEOWNERS](.githu
 
 #### Cloud Foundry Tests
 
-- **Skip Gracefully**: Handle missing CF clusters gracefully:
+- **Create Your Own Space**: `testSpace` works on both the mock and a real CF:
   ```go
-  BeforeEach(func() {
-      if cfCluster == nil {
-          Skip("CF cluster not available")
-      }
-  })
+  spaceGUID = testSpace(cfHelper.NextSpace())
   ```
 
 - **Generate Unique Names**: Use the CF test helper to generate unique resource names:
@@ -399,15 +379,10 @@ docker ps | grep k3s
 ginkgo -timeout 30m ./test/integration/k8s
 ```
 
-**CF tests skip unexpectedly:**
+**CF tests use the mock server:**
 ```bash
-# Verify CF credentials
+# The suite needs this to reach a real CF
 echo $CF_E2E_API_URL
-echo $CF_E2E_USERNAME
-
-# Create test org and spaces
-cf create-org muto-e2e-test-org
-cf create-space -o muto-e2e-test-org muto-test-1
 ```
 
 **Coverage gaps in tests:**

@@ -6,10 +6,10 @@ import (
 	"context"
 	"time"
 
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
 	"github.com/muto-io/muto/core/agent"
 	cfpkg "github.com/muto-io/muto/platform/cf"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
 var _ = Describe("CF Adapter E2E", func() {
@@ -34,7 +34,7 @@ var _ = Describe("CF Adapter E2E", func() {
 		It("should reuse the task when a spawn is retried", func() {
 			spec := &agent.Spec{
 				TenantRef: "tenant-retry",
-				Agents:    []agent.AgentRole{{Role: "executor", Command: "echo hello"}},
+				Agents:    []agent.AgentRole{{Role: "executor", Image: "busybox:latest", Command: "echo hello"}},
 				Name:      "job-executor",
 				JobUID:    "uid-retry",
 			}
@@ -52,6 +52,7 @@ var _ = Describe("CF Adapter E2E", func() {
 				Agents: []agent.AgentRole{
 					{
 						Role:    "executor",
+						Image:   "busybox:latest",
 						Command: "echo hello",
 					},
 				},
@@ -69,6 +70,7 @@ var _ = Describe("CF Adapter E2E", func() {
 				Agents: []agent.AgentRole{
 					{
 						Role:    "executor",
+						Image:   "busybox:latest",
 						Command: "echo hello",
 					},
 				},
@@ -86,6 +88,7 @@ var _ = Describe("CF Adapter E2E", func() {
 				Agents: []agent.AgentRole{
 					{
 						Role:    "executor",
+						Image:   "busybox:latest",
 						Command: "echo hello",
 					},
 				},
@@ -122,6 +125,7 @@ var _ = Describe("CF Adapter E2E", func() {
 				Agents: []agent.AgentRole{
 					{
 						Role:    "executor",
+						Image:   "busybox:latest",
 						Command: "echo success",
 					},
 				},
@@ -153,6 +157,7 @@ var _ = Describe("CF Adapter E2E", func() {
 				Agents: []agent.AgentRole{
 					{
 						Role:    "executor",
+						Image:   "busybox:latest",
 						Command: "sleep 10",
 					},
 				},
@@ -183,6 +188,7 @@ var _ = Describe("CF Adapter E2E", func() {
 				Agents: []agent.AgentRole{
 					{
 						Role:    "executor",
+						Image:   "busybox:latest",
 						Command: "sleep 30",
 					},
 				},
@@ -207,6 +213,7 @@ var _ = Describe("CF Adapter E2E", func() {
 				Agents: []agent.AgentRole{
 					{
 						Role:    "executor",
+						Image:   "busybox:latest",
 						Command: "echo done",
 					},
 				},
@@ -237,6 +244,7 @@ var _ = Describe("CF Adapter E2E", func() {
 				Agents: []agent.AgentRole{
 					{
 						Role:    "executor",
+						Image:   "busybox:latest",
 						Command: "echo a",
 					},
 				},
@@ -247,6 +255,7 @@ var _ = Describe("CF Adapter E2E", func() {
 				Agents: []agent.AgentRole{
 					{
 						Role:    "executor",
+						Image:   "busybox:latest",
 						Command: "echo b",
 					},
 				},
@@ -270,6 +279,7 @@ var _ = Describe("CF Adapter E2E", func() {
 				Agents: []agent.AgentRole{
 					{
 						Role:    "executor",
+						Image:   "busybox:latest",
 						Command: "echo exec",
 					},
 				},
@@ -285,6 +295,7 @@ var _ = Describe("CF Adapter E2E", func() {
 				Agents: []agent.AgentRole{
 					{
 						Role:    "observer",
+						Image:   "busybox:latest",
 						Command: "echo observe",
 					},
 				},

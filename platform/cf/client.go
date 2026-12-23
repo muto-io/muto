@@ -2,13 +2,16 @@ package cf
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	cfclient "github.com/cloudfoundry/go-cfclient/v3/client"
 	"github.com/cloudfoundry/go-cfclient/v3/config"
 	"github.com/cloudfoundry/go-cfclient/v3/resource"
+	"github.com/muto-io/muto/core/agent"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
@@ -38,6 +41,9 @@ type TaskRequest struct {
 	DiskInMB int
 }
 
+// stagingRetryDelay is the wait before a failed build is staged again.
+const stagingRetryDelay = time.Minute
+
 // CFClient is the interface through which the CF adapter interacts with the
 // Cloud Foundry API. All methods follow the real go-cfclient v3 resource types
 // so that production code and fakes share the same type vocabulary.
@@ -45,17 +51,20 @@ type CFClient interface {
 	// GetAppByName returns the first app matching name in the given space.
 	GetAppByName(ctx context.Context, name, spaceGUID string) (*resource.App, error)
 
-	// PushApp creates (or re-creates) an application from the supplied request.
-	// In v1 this performs a basic app create; a full manifest push can be
-	// added later via the operation.AppPushOperation helper.
+	// PushApp returns the named app, creating it if needed. A DockerImage is
+	// staged without waiting: call again while the error is agent.ErrNotReady.
+	// Buildpack apps are not staged.
 	PushApp(ctx context.Context, req PushRequest) (*resource.App, error)
 
 	// RunTask starts a one-off task on the specified app.
 	RunTask(ctx context.Context, appGUID string, req TaskRequest) (*resource.Task, error)
 
-	// FindTaskByName returns the app's oldest task with exactly this name that
+	// HasDroplet reports whether the app is staged, so that tasks can run on it.
+	HasDroplet(ctx context.Context, appGUID string) (bool, error)
+
+	// FindTaskByName returns the space's oldest task with exactly this name that
 	// CF did not fail to start, or nil, nil.
-	FindTaskByName(ctx context.Context, appGUID, name string) (*resource.Task, error)
+	FindTaskByName(ctx context.Context, spaceGUID, name string) (*resource.Task, error)
 
 	// GetTask fetches the current state of a task by its GUID.
 	GetTask(ctx context.Context, taskGUID string) (*resource.Task, error)
@@ -109,37 +118,105 @@ func (c *realCFClient) GetAppByName(ctx context.Context, name, spaceGUID string)
 	return app, nil
 }
 
-// PushApp creates an application in CF from the supplied PushRequest.
-// A Docker lifecycle is used when DockerImage is set; otherwise buildpack.
+// PushApp implements CFClient.
 func (c *realCFClient) PushApp(ctx context.Context, req PushRequest) (*resource.App, error) {
-	spaceRel := resource.SpaceRelationship{
-		Space: resource.ToOneRelationship{
-			Data: &resource.Relationship{GUID: req.SpaceGUID},
-		},
+	app, err := c.GetAppByName(ctx, req.Name, req.SpaceGUID)
+	if errors.Is(err, cfclient.ErrNoResultsReturned) {
+		app, err = c.createApp(ctx, req)
 	}
+	if err != nil {
+		return nil, fmt.Errorf("push app %q: %w", req.Name, err)
+	}
+	if req.DockerImage == "" {
+		return app, nil
+	}
+	if err := c.ensureDroplet(ctx, app.GUID, req.DockerImage); err != nil {
+		return nil, fmt.Errorf("push app %q: %w", req.Name, err)
+	}
+	return app, nil
+}
+
+// HasDroplet implements CFClient.
+func (c *realCFClient) HasDroplet(ctx context.Context, appGUID string) (bool, error) {
+	_, err := c.cf.Droplets.GetCurrentAssociationForApp(ctx, appGUID)
+	if resource.IsResourceNotFoundError(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("get current droplet of app %q: %w", appGUID, err)
+	}
+	return true, nil
+}
+
+// createApp creates the app, with a Docker lifecycle if DockerImage is set.
+func (c *realCFClient) createApp(ctx context.Context, req PushRequest) (*resource.App, error) {
 	createReq := &resource.AppCreate{
-		Name:          req.Name,
-		Relationships: spaceRel,
-	}
-	if req.EnvVars != nil {
-		createReq.EnvironmentVariables = req.EnvVars
+		Name: req.Name,
+		Relationships: resource.SpaceRelationship{
+			Space: resource.ToOneRelationship{
+				Data: &resource.Relationship{GUID: req.SpaceGUID},
+			},
+		},
+		EnvironmentVariables: req.EnvVars,
 	}
 	if req.DockerImage != "" {
-		createReq.Lifecycle = &resource.Lifecycle{
-			Type: "docker",
-			Data: resource.DockerLifecycle{Image: req.DockerImage},
-		}
+		// The image itself goes in the package, not here.
+		createReq.Lifecycle = &resource.Lifecycle{Type: "docker", Data: resource.DockerLifecycle{}}
 	} else if len(req.Buildpacks) > 0 {
 		createReq.Lifecycle = &resource.Lifecycle{
 			Type: "buildpack",
 			Data: resource.BuildpackLifecycle{Buildpacks: req.Buildpacks},
 		}
 	}
-	app, err := c.cf.Applications.Create(ctx, createReq)
-	if err != nil {
-		return nil, fmt.Errorf("push app %q: %w", req.Name, err)
+	return c.cf.Applications.Create(ctx, createReq)
+}
+
+// ensureDroplet advances staging from the app's newest build. It returns
+// agent.ErrNotReady while CF is staging.
+func (c *realCFClient) ensureDroplet(ctx context.Context, appGUID, image string) error {
+	staged, err := c.HasDroplet(ctx, appGUID)
+	if err != nil || staged {
+		return err
 	}
-	return app, nil
+	opts := cfclient.NewBuildAppListOptions()
+	opts.OrderBy = "-created_at"
+	builds, _, err := c.cf.Builds.ListForApp(ctx, appGUID, opts)
+	if err != nil {
+		return fmt.Errorf("list builds: %w", err)
+	}
+	if len(builds) == 0 {
+		return c.startBuild(ctx, appGUID, image)
+	}
+
+	switch build := builds[0]; {
+	case build.State == resource.BuildStateStaging:
+		return fmt.Errorf("staging image %q: %w", image, agent.ErrNotReady)
+	case build.State == resource.BuildStateStaged && build.Droplet != nil:
+		if _, err := c.cf.Droplets.SetCurrentAssociationForApp(ctx, appGUID, build.Droplet.GUID); err != nil {
+			return fmt.Errorf("set current droplet: %w", err)
+		}
+		return nil
+	case time.Since(build.UpdatedAt) < stagingRetryDelay:
+		reason := ""
+		if build.Error != nil {
+			reason = *build.Error
+		}
+		return fmt.Errorf("stage image %q: build %s: %s", image, build.State, reason)
+	default:
+		return c.startBuild(ctx, appGUID, image)
+	}
+}
+
+// startBuild asks CF to stage the image and returns agent.ErrNotReady.
+func (c *realCFClient) startBuild(ctx context.Context, appGUID, image string) error {
+	pkg, err := c.cf.Packages.Create(ctx, resource.NewDockerPackageCreate(appGUID, image, "", ""))
+	if err != nil {
+		return fmt.Errorf("create package: %w", err)
+	}
+	if _, err := c.cf.Builds.Create(ctx, resource.NewBuildCreate(pkg.GUID)); err != nil {
+		return fmt.Errorf("create build: %w", err)
+	}
+	return fmt.Errorf("staging image %q: %w", image, agent.ErrNotReady)
 }
 
 // RunTask starts a one-off task on the given app.
@@ -162,13 +239,14 @@ func (c *realCFClient) RunTask(ctx context.Context, appGUID string, req TaskRequ
 }
 
 // FindTaskByName implements CFClient.
-func (c *realCFClient) FindTaskByName(ctx context.Context, appGUID, name string) (*resource.Task, error) {
+func (c *realCFClient) FindTaskByName(ctx context.Context, spaceGUID, name string) (*resource.Task, error) {
 	opts := cfclient.NewTaskListOptions()
 	opts.Names.EqualTo(name)
+	opts.SpaceGUIDs.EqualTo(spaceGUID)
 	opts.OrderBy = "created_at"
-	tasks, err := c.cf.Tasks.ListForAppAll(ctx, appGUID, opts)
+	tasks, err := c.cf.Tasks.ListAll(ctx, opts)
 	if err != nil {
-		return nil, fmt.Errorf("find task %q on app %q: %w", name, appGUID, err)
+		return nil, fmt.Errorf("find task %q in space %q: %w", name, spaceGUID, err)
 	}
 	for _, task := range tasks {
 		// CF matches names case-insensitively.

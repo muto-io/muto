@@ -6,6 +6,9 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
+
+	"github.com/cloudfoundry/go-cfclient/v3/resource"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -26,61 +29,42 @@ func TestCFIntegration(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	var cancel context.CancelFunc
-	ctx, cancel = context.WithCancel(context.Background())
-	cancelCtx = cancel
+	ctx, cancelCtx = context.WithCancel(context.Background())
+	mockServer = NewMockCFServer()
 
-	// Initialize test helper
-	cfHelper = NewCFTestHelper("muto-e2e-test-org")
+	// Unique per run and per parallel process, so a real CF can be reused.
+	orgName := fmt.Sprintf("muto-e2e-%d-%d", time.Now().Unix(), GinkgoParallelProcess())
+	cfHelper = NewCFTestHelper(orgName)
 
-	// Try to start CF cluster (or use existing one via env vars)
 	var err error
-	cfCluster, err = StartCFCluster(ctx)
-	if err != nil {
-		// Fall back to mock server for testing without real CF cluster
-		fmt.Printf("Using mock CF server for testing (reason: %v)\n", err)
-		mockServer = NewMockCFServer()
+	cfCluster, err = StartCFCluster()
+	Expect(err).NotTo(HaveOccurred())
 
-		// Create mock CF client
-		mockClient := NewMockCFClient(mockServer.URL)
-		cfCluster = &CFCluster{
-			APIURL:   mockServer.URL,
-			Username: "test",
-			Password: "test",
-			Client:   mockClient,
-		}
-
-		// Get or create test organization in mock server
-		org, orgErr := mockClient.GetOrgByName(ctx, cfHelper.OrgName)
-		if orgErr != nil {
-			Skip("Failed to get or create organization in mock server: " + orgErr.Error())
-		}
+	if cfCluster == nil {
+		fmt.Println("CF_E2E_API_URL not set, using the mock CF server")
+		cfCluster = &CFCluster{APIURL: mockServer.URL, Client: NewMockCFClient(mockServer.URL)}
+		org, err := cfCluster.Client.GetOrgByName(ctx, cfHelper.OrgName)
+		Expect(err).NotTo(HaveOccurred())
 		cfTestOrgGUID = org.GUID
 		return
 	}
 
-	// If using real CF cluster
-	mockServer = NewMockCFServer()
-
-	// Create a test organization for all e2e tests
-	org, err := cfCluster.Client.GetOrgByName(ctx, cfHelper.OrgName)
-	if err == nil {
-		cfTestOrgGUID = org.GUID
-	} else {
-		// Organization doesn't exist; skip setup (pre-created expected)
-		Skip("CF test organization not available: " + err.Error())
-	}
+	org, err := cfCluster.Admin.Organizations.Create(ctx, resource.NewOrganizationCreate(orgName))
+	Expect(err).NotTo(HaveOccurred())
+	cfTestOrgGUID = org.GUID
 })
 
 var _ = AfterSuite(func() {
+	// Deleting the org also removes its spaces, apps and tasks.
+	if cfCluster != nil && cfCluster.Admin != nil && cfTestOrgGUID != "" {
+		jobGUID, err := cfCluster.Admin.Organizations.Delete(ctx, cfTestOrgGUID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cfCluster.Admin.Jobs.PollComplete(ctx, jobGUID, nil)).To(Succeed())
+	}
 	if cancelCtx != nil {
 		cancelCtx()
 	}
 	if mockServer != nil {
 		mockServer.Close()
-	}
-	if cfCluster != nil {
-		err := cfCluster.Close(ctx)
-		Expect(err).NotTo(HaveOccurred())
 	}
 })

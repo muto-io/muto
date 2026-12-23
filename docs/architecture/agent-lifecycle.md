@@ -117,6 +117,10 @@ Transitions (if retry policy allows):
 
 **Final state** - Job stopped before completion.
 
+### Agent Results
+
+An `AgentJob` keeps the result of each finished agent in `status.agentResults`, keyed by the agent ID, with the value `Succeeded` or `Failed`. The operator records a result the first time it sees it and does not ask the platform about that agent again, so removing a finished agent's Pod does not change the outcome of the job. A Pod that is deleted before its result was recorded counts as a failed agent.
+
 ## Detailed State Transitions
 
 ### Pending -> Scheduled

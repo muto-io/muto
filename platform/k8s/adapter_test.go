@@ -8,6 +8,7 @@ import (
 	k8sadapter "github.com/muto-io/muto/platform/k8s"
 	v1alpha1 "github.com/muto-io/muto/platform/k8s/types/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -450,5 +451,29 @@ func TestSpawnAgentDoesNotReuseAnotherOwnersPod(t *testing.T) {
 	}
 	if _, err := adapter.SpawnAgent(ctx, named); err == nil {
 		t.Error("expected a named spawn to reject a pod without its labels")
+	}
+}
+
+// A terminating Pod may have succeeded only by exiting 0 on SIGTERM.
+func TestAgentStatusTerminatingSucceededPodIsNotCompleted(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	// The finalizer keeps the deleted Pod around.
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "evicted", Namespace: "acme-agents", Finalizers: []string{"test/hold"}},
+		Status:     corev1.PodStatus{Phase: corev1.PodSucceeded},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).Build()
+	if err := fakeClient.Delete(context.Background(), pod); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := k8sadapter.NewK8sAdapter(fakeClient, "acme-agents")
+	ev, err := adapter.AgentStatus(context.Background(), "acme-agents/evicted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev != nil {
+		t.Fatalf("expected no result for a terminating pod, got %v", ev.Type)
 	}
 }

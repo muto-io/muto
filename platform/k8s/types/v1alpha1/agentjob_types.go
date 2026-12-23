@@ -90,6 +90,8 @@ type AgentJobStatus struct {
 	// the same order, so a retried spawn reuses the right agent even if
 	// spec.agents was edited in between.
 	AgentKeys []string `json:"agentKeys,omitempty"`
+	// AgentResults maps each finished agent ID to "Succeeded" or "Failed".
+	AgentResults map[string]string `json:"agentResults,omitempty"`
 }
 
 // +kubebuilder:object:root=true

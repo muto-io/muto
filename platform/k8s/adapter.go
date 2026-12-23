@@ -195,6 +195,10 @@ func (a *K8sAdapter) checkPodStatus(ctx context.Context, agentID string) (*agent
 	}
 	switch pod.Status.Phase {
 	case corev1.PodSucceeded:
+		// A terminating Pod may have exited 0 on SIGTERM: don't count it.
+		if !pod.DeletionTimestamp.IsZero() {
+			return nil, nil
+		}
 		return &agent.Event{AgentID: agentID, Type: agent.EventCompleted}, nil
 	case corev1.PodFailed:
 		return &agent.Event{AgentID: agentID, Type: agent.EventFailed}, nil

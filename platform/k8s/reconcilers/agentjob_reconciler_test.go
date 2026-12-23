@@ -35,10 +35,16 @@ type fakeAdapter struct {
 	states     map[string]agent.EventType // terminal state per agent ID; absent = still running
 	terminated []string
 	failSpawn  int // 1-based SpawnAgent call that fails once; 0 = never
+	statusErr  map[string]error
+	polls      map[string]int // AgentStatus calls per agent ID
 }
 
 func newFakeAdapter() *fakeAdapter {
-	return &fakeAdapter{states: make(map[string]agent.EventType)}
+	return &fakeAdapter{
+		states:    make(map[string]agent.EventType),
+		statusErr: make(map[string]error),
+		polls:     make(map[string]int),
+	}
 }
 
 func (f *fakeAdapter) SpawnAgent(_ context.Context, spec *agent.Spec) (string, error) {
@@ -67,6 +73,10 @@ func (f *fakeAdapter) WatchAgent(_ context.Context, _ string) (<-chan agent.Even
 func (f *fakeAdapter) AgentStatus(_ context.Context, id string) (*agent.Event, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.polls[id]++
+	if err := f.statusErr[id]; err != nil {
+		return nil, err
+	}
 	state, ok := f.states[id]
 	if !ok {
 		return nil, nil
@@ -891,5 +901,93 @@ func TestAgentJobReconcilerMatchesSavedAgentsByRoleOnRetry(t *testing.T) {
 				t.Fatalf("unexpected terminations: %v", adapter.terminated)
 			}
 		})
+	}
+}
+
+// runningTwoReplicas reconciles a two-replica job into Running.
+func runningTwoReplicas(t *testing.T) (client.Client, *fakeAdapter, *reconcilers.AgentJobReconciler, types.NamespacedName, []string) {
+	t.Helper()
+	tenant, job, scheme := pendingFixture("spawn-ns")
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant, job).
+		WithStatusSubresource(&v1alpha1.AgentJob{}).Build()
+	adapter := newFakeAdapter()
+	r := &reconcilers.AgentJobReconciler{Client: fakeClient, Scheme: scheme, Adapter: adapter}
+	key := types.NamespacedName{Name: job.Name, Namespace: job.Namespace}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	got := &v1alpha1.AgentJob{}
+	if err := fakeClient.Get(context.Background(), key, got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Status.AgentIDs) != 2 {
+		t.Fatalf("expected 2 agents, got %v", got.Status.AgentIDs)
+	}
+	return fakeClient, adapter, r, key, got.Status.AgentIDs
+}
+
+func TestAgentJobReconcilerKeepsSeenSuccessAfterAgentDisappears(t *testing.T) {
+	fakeClient, adapter, r, key, ids := runningTwoReplicas(t)
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: key}
+
+	adapter.complete(ids[0])
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	// A removed Pod is reported as failed.
+	adapter.states[ids[0]] = agent.EventFailed
+	adapter.complete(ids[1])
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+
+	got := &v1alpha1.AgentJob{}
+	if err := fakeClient.Get(ctx, key, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != "Succeeded" {
+		t.Errorf("phase = %q, want Succeeded", got.Status.Phase)
+	}
+	if adapter.polls[ids[0]] != 1 {
+		t.Errorf("finished agent polled %d times, want 1", adapter.polls[ids[0]])
+	}
+}
+
+func TestAgentJobReconcilerSavesResultsBeforeStatusError(t *testing.T) {
+	fakeClient, adapter, r, key, ids := runningTwoReplicas(t)
+	ctx := context.Background()
+
+	adapter.complete(ids[0])
+	adapter.statusErr[ids[1]] = fmt.Errorf("injected status failure")
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err == nil {
+		t.Fatal("expected the injected status failure")
+	}
+
+	got := &v1alpha1.AgentJob{}
+	if err := fakeClient.Get(ctx, key, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.AgentResults[ids[0]] != "Succeeded" {
+		t.Errorf("AgentResults = %v, want %s Succeeded", got.Status.AgentResults, ids[0])
+	}
+}
+
+func TestAgentJobReconcilerUnseenMissingAgentStillFails(t *testing.T) {
+	fakeClient, adapter, r, key, ids := runningTwoReplicas(t)
+	ctx := context.Background()
+
+	adapter.states[ids[0]] = agent.EventFailed
+	adapter.complete(ids[1])
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := &v1alpha1.AgentJob{}
+	if err := fakeClient.Get(ctx, key, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != "Failed" {
+		t.Errorf("phase = %q, want Failed", got.Status.Phase)
 	}
 }

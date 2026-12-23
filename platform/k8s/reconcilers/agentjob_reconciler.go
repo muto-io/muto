@@ -176,26 +176,48 @@ func (r *AgentJobReconciler) reconcileRunning(ctx context.Context, job *v1alpha1
 		return r.adoptLegacyPods(ctx, job)
 	}
 
-	allDone, anyFailed := true, false
+	allDone, anyFailed, newResult := true, false, false
 	for _, id := range job.Status.AgentIDs {
 		if !inJobNamespace(job, id) {
 			anyFailed = true
 			continue
 		}
-		ev, err := r.Adapter.AgentStatus(ctx, id)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("agent status %s: %w", id, err)
+		result, finished := job.Status.AgentResults[id]
+		if !finished {
+			ev, err := r.Adapter.AgentStatus(ctx, id)
+			if err != nil {
+				statusErr := fmt.Errorf("agent status %s: %w", id, err)
+				if newResult {
+					statusErr = goerrors.Join(statusErr, r.Status().Update(ctx, job))
+				}
+				return ctrl.Result{}, statusErr
+			}
+			if ev == nil {
+				allDone = false
+				continue
+			}
+			result = "Succeeded"
+			if ev.Type == agent.EventFailed {
+				result = "Failed"
+			}
+			// Keep it: the Pod may be removed.
+			if job.Status.AgentResults == nil {
+				job.Status.AgentResults = map[string]string{}
+			}
+			job.Status.AgentResults[id] = result
+			newResult = true
 		}
-		if ev == nil {
-			allDone = false
-			continue
-		}
-		if ev.Type == agent.EventFailed {
+		if result == "Failed" {
 			anyFailed = true
 		}
 	}
 
 	if !allDone {
+		if newResult {
+			if err := r.Status().Update(ctx, job); err != nil {
+				return ctrl.Result{}, fmt.Errorf("save agent results: %w", err)
+			}
+		}
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 

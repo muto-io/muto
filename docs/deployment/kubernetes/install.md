@@ -252,7 +252,13 @@ kubectl rollout status deployment/muto-operator -n muto-system
 
 ## Uninstall Muto
 
-**Uninstalling also deletes the Muto CRDs, and with them every `Tenant`, `AgentJob` and `AgentFleet` in the cluster.** To keep them, follow [Keeping the CRDs](helm-chart.md#keeping-the-crds) before you uninstall.
+`helm uninstall` keeps the Muto CRDs and your `Tenant`s, `AgentJob`s and `AgentFleet`s. Releases installed from an older chart don't: check [Releases installed from an older chart](helm-chart.md#releases-installed-from-an-older-chart) first.
+
+To remove Muto and keep your objects:
+
+```bash
+helm uninstall muto-operator --namespace muto-system
+```
 
 To remove everything, delete your objects first, while the operator is still running to clean up after them:
 
@@ -260,6 +266,7 @@ To remove everything, delete your objects first, while the operator is still run
 kubectl delete agentjobs,agentfleets --all --all-namespaces
 kubectl delete tenants --all
 helm uninstall muto-operator --namespace muto-system
+kubectl delete crd agentjobs.muto.io agentfleets.muto.io tenants.muto.io
 ```
 
 ## Troubleshooting

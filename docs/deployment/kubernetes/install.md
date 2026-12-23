@@ -229,6 +229,13 @@ kubectl logs agentjob/test-deployment
 
 ## Upgrade Muto
 
+**Before you upgrade on Kubernetes older than 1.30:** delete any `AgentJob` with an empty `spec.agents` list. The new CRD requires at least one agent, and these versions then reject every update to an existing empty job, so the operator can neither mark it `Failed` nor finish deleting it. Such a job never ran anything. This lists them by namespace and name:
+
+```bash
+kubectl get agentjobs -A -o json \
+  | jq -r '.items[] | select((.spec.agents // []) | length == 0) | "\(.metadata.namespace) \(.metadata.name)"'
+```
+
 To upgrade to a new version:
 
 ```bash

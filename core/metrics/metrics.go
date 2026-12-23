@@ -148,3 +148,14 @@ func RecordJobFinished(ctx context.Context, tenant, status string, durationSec f
 	inst.agentsRunning.Add(ctx, -int64(activeAgents), otelmetric.WithAttributes(attribute.String("tenant", tenant)))
 	inst.jobQueueDepth.Add(ctx, -1, otelmetric.WithAttributes(attribute.String("tenant", tenant)))
 }
+
+// RecordJobDeleted mirrors platform/k8s/metrics.JobDeleted.
+func RecordJobDeleted(ctx context.Context, tenant string, activeAgents int32) {
+	inst := active.Load()
+	if inst == nil {
+		return
+	}
+	attrs := otelmetric.WithAttributes(attribute.String("tenant", tenant))
+	inst.agentsRunning.Add(ctx, -int64(activeAgents), attrs)
+	inst.jobQueueDepth.Add(ctx, -1, attrs)
+}

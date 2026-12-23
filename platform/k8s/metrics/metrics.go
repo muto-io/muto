@@ -87,3 +87,10 @@ func JobFinished(tenant, status string, startedAt time.Time, activeAgents int32)
 	JobQueueDepth.WithLabelValues(tenant).Dec()
 	coremetrics.RecordJobFinished(context.Background(), tenant, status, duration, hasDuration, activeAgents)
 }
+
+// JobDeleted lowers the gauges for a Running AgentJob that was deleted.
+func JobDeleted(tenant string, activeAgents int32) {
+	AgentsRunning.WithLabelValues(tenant).Sub(float64(activeAgents))
+	JobQueueDepth.WithLabelValues(tenant).Dec()
+	coremetrics.RecordJobDeleted(context.Background(), tenant, activeAgents)
+}

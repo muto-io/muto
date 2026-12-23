@@ -49,7 +49,7 @@ metadata:
 spec:
   tenant: string                           # Required: Tenant ID
   priority: integer                        # Optional: 0-100, higher = more urgent (default: 50)
-  agents: []                               # Required: List of agents to execute
+  agents: []                               # Required: at least one agent to execute
   timeout: duration                        # Optional: Job timeout (default: 1h)
   retryPolicy:                             # Optional: Failure retry behavior
     maxRetries: integer                    # Max retry attempts (default: 1)

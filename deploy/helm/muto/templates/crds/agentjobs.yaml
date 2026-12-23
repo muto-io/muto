@@ -76,6 +76,7 @@ spec:
                   required:
                   - role
                   type: object
+                minItems: 1
                 type: array
               messageBus:
                 description: MessageBus configures the message bus topic for agent

@@ -78,7 +78,6 @@ jobs:
           KUBECONFIG: /tmp/kubeconfig-k8s-e2e
           MUTO_USE_EXISTING_CLUSTER: "true"
         timeout-minutes: 10
-        continue-on-error: true
 
       - name: Upload test results
         if: always()
@@ -157,7 +156,6 @@ jobs:
           CF_E2E_PASSWORD: ${{ secrets.CF_PASSWORD || 'password' }}
           KUBECONFIG: "/tmp/kind-deployment/kubeconfig"
         timeout-minutes: 10
-        continue-on-error: true
 
       - name: Create empty test results if not present
         run: |

@@ -104,7 +104,6 @@ jobs:
         env:
           GOFLAGS: "-mod=mod"
         timeout-minutes: 10
-        continue-on-error: true
       - name: Upload CF test results
         uses: actions/upload-artifact@v7
         with:

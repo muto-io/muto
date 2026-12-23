@@ -3,8 +3,10 @@ package cf
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/cloudfoundry/go-cfclient/v3/resource"
@@ -36,11 +38,7 @@ func NewCFAdapter(client CFClient, config CFAdapterConfig) *CFAdapter {
 // SpawnAgent resolves the tenant's CF space, ensures a runner app exists, then
 // starts a one-off task on that app.
 //
-// Unlike K8sAdapter.SpawnAgent, this is not idempotent on retry: RunTask always
-// returns a fresh task GUID. Callers must record the GUID and not spawn again;
-// if recording it fails (e.g. the operator crashes first), the task is left
-// untracked. Fixing that needs a CFClient capability to find an existing
-// non-terminal task by name, which does not exist today.
+// With a Name and a JobUID, a retry reuses the earlier task in any state.
 func (a *CFAdapter) SpawnAgent(ctx context.Context, spec *agent.Spec) (string, error) {
 	if len(spec.Agents) == 0 {
 		return "", fmt.Errorf("no agents in spec")
@@ -58,14 +56,42 @@ func (a *CFAdapter) SpawnAgent(ctx context.Context, spec *agent.Spec) (string, e
 		return "", fmt.Errorf("ensure runner app: %w", err)
 	}
 
+	name := spec.TenantRef + "-" + role.Role
+	if spec.Name != "" && spec.JobUID != "" {
+		name = taskName(spec.Name, spec.JobUID)
+		existing, err := a.client.FindTaskByName(ctx, app.GUID, name)
+		if err != nil {
+			return "", fmt.Errorf("find task: %w", err)
+		}
+		if existing != nil {
+			return existing.GUID, nil
+		}
+	}
+
 	task, err := a.client.RunTask(ctx, app.GUID, TaskRequest{
-		Name:    spec.TenantRef + "-" + role.Role,
+		Name:    name,
 		Command: role.Command,
 	})
 	if err != nil {
 		return "", fmt.Errorf("run task: %w", err)
 	}
 	return task.GUID, nil
+}
+
+// maxTaskNameLen is assumed, not verified against a live CF.
+const maxTaskNameLen = 255
+
+// taskName builds a unique, deterministic task name. CF splits its name filter
+// at commas and URL-decodes each value, so "," and "%" are replaced.
+func taskName(name, jobUID string) string {
+	name = strings.NewReplacer(",", "_", "%", "_").Replace(name)
+	full := name + "-" + jobUID
+	if len(full) <= maxTaskNameLen {
+		return full
+	}
+	sum := sha256.Sum256([]byte(name))
+	suffix := fmt.Sprintf("-%x-%s", sum[:8], jobUID)
+	return strings.ToValidUTF8(name[:maxTaskNameLen-len(suffix)], "") + suffix
 }
 
 // TerminateAgent cancels the CF task identified by agentID. Cancelling a task

@@ -3,6 +3,7 @@ package reconcilers_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,7 @@ type fakeAdapter struct {
 	failSpawn  int // 1-based SpawnAgent call that fails once; 0 = never
 	statusErr  map[string]error
 	polls      map[string]int // AgentStatus calls per agent ID
+	specs      []agent.Spec   // every SpawnAgent call
 }
 
 func newFakeAdapter() *fakeAdapter {
@@ -51,6 +53,7 @@ func (f *fakeAdapter) SpawnAgent(_ context.Context, spec *agent.Spec) (string, e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.nextID++
+	f.specs = append(f.specs, *spec)
 	if f.nextID == f.failSpawn {
 		return "", fmt.Errorf("injected spawn failure")
 	}
@@ -1141,5 +1144,58 @@ func TestAgentJobReconcilerEmptyAgentsFails(t *testing.T) {
 			assertJobsTotal(t, name, 0, 1)
 			assertGauges(t, name, 0, 0)
 		})
+	}
+}
+
+// spawnedSpecs reconciles pendingFixture's job once with the given roles and
+// returns what the adapter was asked to spawn.
+func spawnedSpecs(t *testing.T, roles []v1alpha1.AgentRoleSpec) []agent.Spec {
+	t.Helper()
+	tenant, job, scheme := pendingFixture("spawn-ns")
+	job.UID = "uid-1"
+	if roles != nil {
+		job.Spec.Agents = roles
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant, job).
+		WithStatusSubresource(&v1alpha1.AgentJob{}).Build()
+	adapter := newFakeAdapter()
+	r := &reconcilers.AgentJobReconciler{Client: fakeClient, Scheme: scheme, Adapter: adapter}
+	key := types.NamespacedName{Name: "spawn-job", Namespace: "spawn-ns"}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	return adapter.specs
+}
+
+func specNames(specs []agent.Spec) []string {
+	names := make([]string, len(specs))
+	for i, s := range specs {
+		names[i] = s.Name
+	}
+	return names
+}
+
+func TestAgentJobReconcilerPassesJobUID(t *testing.T) {
+	specs := spawnedSpecs(t, nil)
+	want := []string{"spawn-job-worker-0", "spawn-job-worker-1"}
+	if got := specNames(specs); !slices.Equal(got, want) {
+		t.Fatalf("names = %v, want %v", got, want)
+	}
+	for _, s := range specs {
+		if s.JobUID != "uid-1" {
+			t.Errorf("%s: JobUID = %q", s.Name, s.JobUID)
+		}
+	}
+}
+
+func TestAgentJobReconcilerNamesRepeatedRolesUniquely(t *testing.T) {
+	specs := spawnedSpecs(t, []v1alpha1.AgentRoleSpec{
+		{Role: "worker", Image: "img:1"},
+		{Role: "lead", Image: "img:1"},
+		{Role: "worker", Image: "img:2", MaxReplicas: 2},
+	})
+	want := []string{"spawn-job-worker-0", "spawn-job-lead", "spawn-job-worker-1", "spawn-job-worker-2"}
+	if got := specNames(specs); !slices.Equal(got, want) {
+		t.Fatalf("names = %v, want %v", got, want)
 	}
 }

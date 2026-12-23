@@ -22,7 +22,7 @@ Watches `AgentJob` resources (`.For(&v1alpha1.AgentJob{})`) and delegates agent 
 | All agents finished (job reached `Succeeded`/`Failed`) | Requeue after `job.Spec.TTLAfterCompletion` seconds |
 | Job is in a terminal phase and its TTL has elapsed | Transition to `Terminating` (no further requeue needed from this path) |
 
-An `AgentJob` must be in its Tenant's `spec.namespace`; otherwise no agents are spawned. A job that was already `Running` when the operator was upgraded has no tracked IDs, so the reconciler first adopts the Pods that the job owns.
+An `AgentJob` must be in its Tenant's `spec.namespace`; otherwise no agents are spawned. A retry of an unfinished spawn reuses the agents already started: tracked IDs first, then the Pod or CloudFoundry task with the same name. A job that was already `Running` when the operator was upgraded has no tracked IDs, so the reconciler first adopts the Pods that the job owns.
 
 `AgentJob.spec.ttlAfterCompletion` (seconds, optional) is the only lifecycle timing field on the CRD today - it controls cleanup delay after completion, not a maximum job runtime. There is no `timeout` or `retryPolicy` field on `AgentJob`; a job that never reaches a terminal pod phase is requeued every 5s indefinitely.
 

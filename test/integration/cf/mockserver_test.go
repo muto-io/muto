@@ -74,6 +74,7 @@ func (mcs *MockCFServer) handler() http.Handler {
 
 	// Tasks endpoints
 	mux.HandleFunc("GET /v3/tasks", mcs.listTasks)
+	mux.HandleFunc("GET /v3/apps/{appGUID}/tasks", mcs.listAppTasks)
 	mux.HandleFunc("POST /v3/apps/{appGUID}/tasks", mcs.createTask)
 	mux.HandleFunc("GET /v3/tasks/{taskGUID}", mcs.getTask)
 	mux.HandleFunc("POST /v3/tasks/{taskGUID}/cancel", mcs.cancelTask)
@@ -285,6 +286,27 @@ func (mcs *MockCFServer) listTasks(w http.ResponseWriter, r *http.Request) {
 	tasks := make([]*resource.Task, 0)
 	for _, task := range mcs.tasks {
 		tasks = append(tasks, task)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"resources": tasks,
+	})
+}
+
+// listAppTasks returns an app's tasks, filtered by name.
+func (mcs *MockCFServer) listAppTasks(w http.ResponseWriter, r *http.Request) {
+	mcs.mu.RLock()
+	defer mcs.mu.RUnlock()
+
+	appGUID := r.PathValue("appGUID")
+	name := r.URL.Query().Get("names")
+
+	tasks := make([]*resource.Task, 0)
+	for _, task := range mcs.tasks {
+		if task.Relationships.App.Data.GUID == appGUID && (name == "" || task.Name == name) {
+			tasks = append(tasks, task)
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")

@@ -3,6 +3,7 @@ package cf_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ type mockCFClient struct {
 	orgCalls  int
 	getErr    error // returned by GetTask when set
 	cancelErr error // returned by CancelTask when set
+	findErr   error // returned by FindTaskByName when set
 }
 
 func newMockCFClient() *mockCFClient {
@@ -70,6 +72,18 @@ func (m *mockCFClient) RunTask(_ context.Context, _ string, req cf.TaskRequest) 
 	task.GUID = "task-" + req.Name
 	m.tasks[task.GUID] = task
 	return task, nil
+}
+
+func (m *mockCFClient) FindTaskByName(_ context.Context, _, name string) (*resource.Task, error) {
+	if m.findErr != nil {
+		return nil, m.findErr
+	}
+	for _, t := range m.tasks {
+		if t.Name == name {
+			return t, nil
+		}
+	}
+	return nil, nil
 }
 
 func (m *mockCFClient) GetTask(_ context.Context, taskGUID string) (*resource.Task, error) {
@@ -342,5 +356,141 @@ func TestTerminateAgentCancelErrorDependsOnTaskState(t *testing.T) {
 	task.State = "SUCCEEDED"
 	if err := adapter.TerminateAgent(context.Background(), task.GUID); err != nil {
 		t.Fatalf("expected nil for a finished task, got %v", err)
+	}
+}
+
+// namedSpec is a spec as the AgentJob reconciler sends it.
+func namedSpec() *agent.Spec {
+	return &agent.Spec{
+		TenantRef: "acme",
+		Agents:    []agent.AgentRole{{Role: "worker", Command: "run-agent"}},
+		Name:      "job-worker",
+		JobUID:    "uid-1",
+	}
+}
+
+func spawn(t *testing.T, adapter *cf.CFAdapter, spec *agent.Spec) string {
+	t.Helper()
+	id, err := adapter.SpawnAgent(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestSpawnAgentReusesTaskOnRetry(t *testing.T) {
+	for _, state := range []string{"RUNNING", "SUCCEEDED", "FAILED"} {
+		t.Run(state, func(t *testing.T) {
+			mock, adapter := setupMock()
+			first := spawn(t, adapter, namedSpec())
+			mock.tasks[first].State = state
+
+			if again := spawn(t, adapter, namedSpec()); again != first {
+				t.Errorf("expected task %q reused, got %q", first, again)
+			}
+			if mock.taskCalls != 1 {
+				t.Errorf("expected 1 task, got %d", mock.taskCalls)
+			}
+			if name := mock.tasks[first].Name; name != "job-worker-uid-1" {
+				t.Errorf("task name = %q", name)
+			}
+		})
+	}
+}
+
+func TestSpawnAgentNewJobUIDStartsNewTask(t *testing.T) {
+	mock, adapter := setupMock()
+	spawn(t, adapter, namedSpec())
+	spec := namedSpec()
+	spec.JobUID = "uid-2"
+	spawn(t, adapter, spec)
+	if mock.taskCalls != 2 {
+		t.Errorf("expected 2 tasks, got %d", mock.taskCalls)
+	}
+}
+
+func TestSpawnAgentLookupErrorStartsNoTask(t *testing.T) {
+	mock, adapter := setupMock()
+	mock.findErr = fmt.Errorf("cf unavailable")
+	if _, err := adapter.SpawnAgent(context.Background(), namedSpec()); err == nil {
+		t.Fatal("expected the lookup error")
+	}
+	if mock.taskCalls != 0 {
+		t.Errorf("expected no task, got %d", mock.taskCalls)
+	}
+}
+
+func TestSpawnAgentWithoutIdentityAlwaysRuns(t *testing.T) {
+	cases := map[string]func(*agent.Spec){
+		"no name":    func(s *agent.Spec) { s.Name = "" },
+		"no job UID": func(s *agent.Spec) { s.JobUID = "" },
+	}
+	for label, strip := range cases {
+		t.Run(label, func(t *testing.T) {
+			mock, adapter := setupMock()
+			mock.findErr = fmt.Errorf("must not be looked up")
+			spec := namedSpec()
+			strip(spec)
+			id := spawn(t, adapter, spec)
+			spawn(t, adapter, spec)
+			if mock.taskCalls != 2 {
+				t.Errorf("expected 2 tasks, got %d", mock.taskCalls)
+			}
+			if name := mock.tasks[id].Name; name != "acme-worker" {
+				t.Errorf("task name = %q", name)
+			}
+		})
+	}
+}
+
+func TestSpawnAgentReusesTaskAfterCommandChange(t *testing.T) {
+	mock, adapter := setupMock()
+	first := spawn(t, adapter, namedSpec())
+	spec := namedSpec()
+	spec.Agents[0].Command = "other"
+	if again := spawn(t, adapter, spec); again != first || mock.taskCalls != 1 {
+		t.Errorf("expected task %q reused, got %q after %d runs", first, again, mock.taskCalls)
+	}
+}
+
+func TestSpawnAgentTaskNameHasNoComma(t *testing.T) {
+	mock, adapter := setupMock()
+	spec := namedSpec()
+	spec.Name = "job-a,b"
+	id := spawn(t, adapter, spec)
+	spawn(t, adapter, spec)
+	if name := mock.tasks[id].Name; name != "job-a_b-uid-1" {
+		t.Errorf("task name = %q", name)
+	}
+	if mock.taskCalls != 1 {
+		t.Errorf("expected 1 task, got %d", mock.taskCalls)
+	}
+}
+
+func TestSpawnAgentTaskNameHasNoPercent(t *testing.T) {
+	mock, adapter := setupMock()
+	spec := namedSpec()
+	spec.Name = "job-a%41"
+	id := spawn(t, adapter, spec)
+	if name := mock.tasks[id].Name; name != "job-a_41-uid-1" {
+		t.Errorf("task name = %q", name)
+	}
+}
+
+func TestSpawnAgentLongTaskName(t *testing.T) {
+	mock, adapter := setupMock()
+	for _, suffix := range []string{"a", "b"} {
+		spec := namedSpec()
+		spec.Name = strings.Repeat("x", 299) + suffix
+		spawn(t, adapter, spec)
+		spawn(t, adapter, spec)
+	}
+	if mock.taskCalls != 2 {
+		t.Errorf("expected 2 tasks, got %d", mock.taskCalls)
+	}
+	for _, task := range mock.tasks {
+		if len(task.Name) > 255 || !strings.HasSuffix(task.Name, "-uid-1") {
+			t.Errorf("task name (%d bytes) = %q", len(task.Name), task.Name)
+		}
 	}
 }

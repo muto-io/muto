@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	cfclient "github.com/cloudfoundry/go-cfclient/v3/client"
 	"github.com/cloudfoundry/go-cfclient/v3/config"
@@ -52,6 +53,10 @@ type CFClient interface {
 	// RunTask starts a one-off task on the specified app.
 	RunTask(ctx context.Context, appGUID string, req TaskRequest) (*resource.Task, error)
 
+	// FindTaskByName returns the app's oldest task with exactly this name that
+	// CF did not fail to start, or nil, nil.
+	FindTaskByName(ctx context.Context, appGUID, name string) (*resource.Task, error)
+
 	// GetTask fetches the current state of a task by its GUID.
 	GetTask(ctx context.Context, taskGUID string) (*resource.Task, error)
 
@@ -86,10 +91,16 @@ func NewRealCFClient(apiURL, username, password string) (CFClient, error) {
 	return &realCFClient{cf: cf}, nil
 }
 
+// filterValue escapes a name for a CF list filter, which is split at commas and
+// then URL-decoded.
+func filterValue(name string) string {
+	return strings.NewReplacer("%", "%25", ",", "%2C").Replace(name)
+}
+
 // GetAppByName returns the first app whose name matches in the specified space.
 func (c *realCFClient) GetAppByName(ctx context.Context, name, spaceGUID string) (*resource.App, error) {
 	opts := cfclient.NewAppListOptions()
-	opts.Names.EqualTo(name)
+	opts.Names.EqualTo(filterValue(name))
 	opts.SpaceGUIDs.EqualTo(spaceGUID)
 	app, err := c.cf.Applications.First(ctx, opts)
 	if err != nil {
@@ -150,6 +161,33 @@ func (c *realCFClient) RunTask(ctx context.Context, appGUID string, req TaskRequ
 	return task, nil
 }
 
+// FindTaskByName implements CFClient.
+func (c *realCFClient) FindTaskByName(ctx context.Context, appGUID, name string) (*resource.Task, error) {
+	opts := cfclient.NewTaskListOptions()
+	opts.Names.EqualTo(name)
+	opts.OrderBy = "created_at"
+	tasks, err := c.cf.Tasks.ListForAppAll(ctx, appGUID, opts)
+	if err != nil {
+		return nil, fmt.Errorf("find task %q on app %q: %w", name, appGUID, err)
+	}
+	for _, task := range tasks {
+		// CF matches names case-insensitively.
+		if task.Name == name && !neverStarted(task) {
+			return task, nil
+		}
+	}
+	return nil, nil
+}
+
+// neverStarted reports whether CF failed the task before Diego ran it.
+func neverStarted(task *resource.Task) bool {
+	reason := task.Result.FailureReason
+	if task.State != "FAILED" || reason == nil {
+		return false
+	}
+	return *reason == "Unable to request task to be run" || *reason == "Task expired in PENDING state"
+}
+
 // GetTask returns the current state of a CF task.
 func (c *realCFClient) GetTask(ctx context.Context, taskGUID string) (*resource.Task, error) {
 	task, err := c.cf.Tasks.Get(ctx, taskGUID)
@@ -172,7 +210,7 @@ func (c *realCFClient) CancelTask(ctx context.Context, taskGUID string) error {
 // GetOrgByName returns the first org matching name.
 func (c *realCFClient) GetOrgByName(ctx context.Context, name string) (*resource.Organization, error) {
 	opts := cfclient.NewOrganizationListOptions()
-	opts.Names.EqualTo(name)
+	opts.Names.EqualTo(filterValue(name))
 	org, err := c.cf.Organizations.First(ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("get org %q: %w", name, err)
@@ -183,7 +221,7 @@ func (c *realCFClient) GetOrgByName(ctx context.Context, name string) (*resource
 // GetSpaceByName returns the first space matching name inside the given org.
 func (c *realCFClient) GetSpaceByName(ctx context.Context, orgGUID, name string) (*resource.Space, error) {
 	opts := cfclient.NewSpaceListOptions()
-	opts.Names.EqualTo(name)
+	opts.Names.EqualTo(filterValue(name))
 	opts.OrganizationGUIDs.EqualTo(orgGUID)
 	space, err := c.cf.Spaces.First(ctx, opts)
 	if err != nil {

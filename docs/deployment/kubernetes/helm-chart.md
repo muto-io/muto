@@ -109,7 +109,26 @@ Every key under `env` becomes a literal env var on the operator container (empty
 
 ## CRDs
 
-`installCRDs: true` (default) installs the three CRDs listed above as part of the release. If another tool (e.g. a GitOps controller) manages CRDs for you, set it to `false` and apply `deploy/helm/muto/templates/crds/*.yaml` through that tool instead - Helm doesn't upgrade or delete CRDs on `helm upgrade`/`helm uninstall` by default, chart-managed or not.
+`installCRDs: true` (default) installs the three CRDs listed above as part of the release. They are ordinary chart templates, so Helm treats them like every other object in the chart: `helm upgrade` updates them, `helm rollback` reverts them and `helm uninstall` deletes them.
+
+**Deleting a CRD also deletes every object of that kind.** That means all your `Tenant`s, `AgentJob`s and `AgentFleet`s. The operator is removed at the same time, so an object that still has a Muto finalizer can't finish deleting, and it and its CRD stay in `Terminating`.
+
+If another tool (e.g. a GitOps controller) manages CRDs for you, install with `installCRDs: false` and apply the files in `deploy/crds/` through that tool instead. Don't switch an existing release to `false` without following the steps below first, because the upgrade would delete the CRDs.
+
+### Keeping the CRDs
+
+To remove them from the release without deleting them, run these in this order:
+
+```bash
+# 1. Tell Helm to keep the CRDs
+kubectl annotate crd agentjobs.muto.io tenants.muto.io agentfleets.muto.io helm.sh/resource-policy=keep
+
+# 2. Take them out of the release
+helm upgrade muto-operator oci://ghcr.io/muto-io/charts/muto -n muto-system \
+  --version <installed version> --reuse-values --set installCRDs=false
+```
+
+After that, `helm uninstall` leaves the CRDs and your objects in place. The annotation alone is not enough: if you uninstall without step 2, the CRDs are still deleted.
 
 ## Upgrading and Uninstalling
 
@@ -120,7 +139,7 @@ helm upgrade muto-operator oci://ghcr.io/muto-io/charts/muto -f values.yaml -n m
 kubectl rollout status deployment/muto-operator -n muto-system
 
 helm rollback muto-operator -n muto-system   # revert to the previous release
-helm uninstall muto-operator -n muto-system  # leaves CRDs and any Tenants/AgentJobs/AgentFleets in place
+helm uninstall muto-operator -n muto-system  # also deletes the CRDs and all Tenants/AgentJobs/AgentFleets, see above
 ```
 
 Because the chart has no `PodDisruptionBudget` and `replicaCount` defaults to `1`, there's no built-in zero-downtime rollout story beyond whatever `kubectl rollout` gives you for a single-replica `Deployment`.

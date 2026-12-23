@@ -27,8 +27,8 @@ var _ = Describe("Tenant", func() {
 
 		BeforeEach(func() {
 			// Tenant is cluster-scoped, so the name must be unique across
-			tenantName = fmt.Sprintf("integration-tenant-%d", GinkgoParallelProcess())
-			agentsNS = fmt.Sprintf("integration-tenant-agents-%d", GinkgoParallelProcess())
+			tenantName = uniqueName(fmt.Sprintf("integration-tenant-%d", GinkgoParallelProcess()))
+			agentsNS = uniqueName(fmt.Sprintf("integration-tenant-agents-%d", GinkgoParallelProcess()))
 			tenant = &v1alpha1.Tenant{
 				ObjectMeta: metav1.ObjectMeta{Name: tenantName},
 				Spec: v1alpha1.TenantSpec{
@@ -37,20 +37,10 @@ var _ = Describe("Tenant", func() {
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			// Delete the tenant and wait for it to be fully removed
-			_ = k8sClient.Delete(ctx, tenant)
-
-			// Wait for the tenant to be fully deleted before the next test
-			// This prevents the "already exists" error when BeforeEach tries to create it again
-			Eventually(func() bool {
-				t := &v1alpha1.Tenant{}
-				err := k8sClient.Get(ctx, client.ObjectKey{Name: tenantName}, t)
-				return err != nil
-			}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).Should(BeTrue())
+			// The TenantReconciler creates this namespace, so remove it explicitly.
+			agentsNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: agentsNS}}
+			DeferCleanup(func() { deleteAndWait(ctx, agentsNamespace) })
+			createForSpec(ctx, tenant)
 		})
 
 		It("creates the target namespace with muto.io/tenant label", func() {

@@ -22,8 +22,14 @@ var _ = Describe("MCP round-trip", func() {
 		sched := scheduler.NewDefaultScheduler(adapter)
 		h := tools.NewHandlers(sched)
 
-		Expect(h.ScheduleAgentJob(ctx, "mcp-test-job", "mcp-tenant", "busybox:latest", "", 60)).
+		// The tenant ID names the Pod in the default namespace.
+		tenantID := uniqueName("mcp-tenant")
+		Expect(h.ScheduleAgentJob(ctx, "mcp-test-job", tenantID, "busybox:latest", "", 60)).
 			To(Succeed())
+		// Remove the Pod even if the spec fails early.
+		DeferCleanup(func() {
+			_ = sched.Cancel(ctx, "mcp-test-job")
+		})
 
 		Eventually(func(g Gomega) {
 			st, err := h.GetJobStatus(ctx, "mcp-test-job")

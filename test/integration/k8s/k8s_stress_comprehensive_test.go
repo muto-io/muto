@@ -30,24 +30,19 @@ var _ = Describe("K8s Comprehensive Stress Testing", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("stress-highvolume-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("stress-highvolume-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			createForSpec(ctx, ns)
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("tenant-stress-%d", testCounter)},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("tenant-stress-%d", testCounter))},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			_ = k8sClient.Delete(ctx, ns)
+			createForSpec(ctx, tenant)
 		})
 
 		It("should handle creation of many concurrent jobs", func() {
@@ -142,24 +137,19 @@ var _ = Describe("K8s Comprehensive Stress Testing", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("stress-scaling-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("stress-scaling-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			createForSpec(ctx, ns)
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("tenant-scale-%d", testCounter)},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("tenant-scale-%d", testCounter))},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			_ = k8sClient.Delete(ctx, ns)
+			createForSpec(ctx, tenant)
 		})
 
 		It("should handle high replica counts", func() {
@@ -244,24 +234,19 @@ var _ = Describe("K8s Comprehensive Stress Testing", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("stress-churn-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("stress-churn-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			createForSpec(ctx, ns)
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("tenant-churn-%d", testCounter)},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("tenant-churn-%d", testCounter))},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			_ = k8sClient.Delete(ctx, ns)
+			createForSpec(ctx, tenant)
 		})
 
 		It("should handle rapid create and delete of jobs", func() {
@@ -331,24 +316,19 @@ var _ = Describe("K8s Comprehensive Stress Testing", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("stress-exhaust-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("stress-exhaust-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			createForSpec(ctx, ns)
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("tenant-exhaust-%d", testCounter)},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("tenant-exhaust-%d", testCounter))},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			_ = k8sClient.Delete(ctx, ns)
+			createForSpec(ctx, tenant)
 		})
 
 		It("should gracefully handle namespace resource limits", func() {

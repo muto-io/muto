@@ -28,24 +28,19 @@ var _ = Describe("K8s Advanced Failure Scenarios", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("resource-failure-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("resource-failure-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			createForSpec(ctx, ns)
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("tenant-resource-%d", testCounter)},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("tenant-resource-%d", testCounter))},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			_ = k8sClient.Delete(ctx, ns)
+			createForSpec(ctx, tenant)
 		})
 
 		It("should handle agents with memory constraints", func() {
@@ -129,24 +124,19 @@ var _ = Describe("K8s Advanced Failure Scenarios", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("lifecycle-failure-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("lifecycle-failure-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			createForSpec(ctx, ns)
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("tenant-lifecycle-%d", testCounter)},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("tenant-lifecycle-%d", testCounter))},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			_ = k8sClient.Delete(ctx, ns)
+			createForSpec(ctx, tenant)
 		})
 
 		It("should handle pod startup failure and recovery", func() {
@@ -244,24 +234,19 @@ var _ = Describe("K8s Advanced Failure Scenarios", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("concurrent-fail-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("concurrent-fail-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			createForSpec(ctx, ns)
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("tenant-concurrent-%d", testCounter)},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("tenant-concurrent-%d", testCounter))},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			_ = k8sClient.Delete(ctx, ns)
+			createForSpec(ctx, tenant)
 		})
 
 		It("should handle simultaneous pod failures gracefully", func() {

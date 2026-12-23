@@ -232,7 +232,12 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 })
 
 // SynchronizedAfterSuite mirrors the before-suite split
-var _ = SynchronizedAfterSuite(func() {}, func() {
+var _ = SynchronizedAfterSuite(func() {
+	// Wait while the manager still runs: it removes the AgentJob finalizers.
+	if k8sClient != nil {
+		waitForTestNamespaces(context.Background())
+	}
+}, func() {
 	ctx := context.Background()
 
 	// Stop the manager

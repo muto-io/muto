@@ -30,19 +30,19 @@ var _ = Describe("Failure Scenarios", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("failure-pod-evict-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("failure-pod-evict-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			createForSpec(ctx, ns)
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("tenant-%d", testCounter), Namespace: nsName},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("tenant-%d", testCounter)), Namespace: nsName},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			createForSpec(ctx, tenant)
 
 			job = &v1alpha1.AgentJob{
 				ObjectMeta: metav1.ObjectMeta{Name: "eviction-test-job", Namespace: nsName},
@@ -55,10 +55,6 @@ var _ = Describe("Failure Scenarios", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, job)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			_ = k8sClient.Delete(ctx, ns)
 		})
 
 		It("should handle pod deletion gracefully", func() {
@@ -140,23 +136,19 @@ var _ = Describe("Failure Scenarios", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("failure-cleanup-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("failure-cleanup-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			createForSpec(ctx, ns)
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("tenant-%d", testCounter), Namespace: nsName},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("tenant-%d", testCounter)), Namespace: nsName},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			_ = k8sClient.Delete(ctx, ns)
+			createForSpec(ctx, tenant)
 		})
 
 		It("should handle tenant deletion with active jobs", func() {
@@ -264,20 +256,10 @@ var _ = Describe("Failure Scenarios", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("failure-terminating-%d", testCounter)
-			tenantName = fmt.Sprintf("term-tenant-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("failure-terminating-%d", testCounter))
+			tenantName = uniqueName(fmt.Sprintf("term-tenant-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			// Tenants are cluster-scoped and outlive the namespace; delete this one
-			// so reruns on the same cluster don't collide with it.
-			_ = k8sClient.Delete(ctx, &v1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: tenantName}})
-			Eventually(func() bool {
-				err := k8sClient.Get(ctx, client.ObjectKey{Name: tenantName}, &v1alpha1.Tenant{})
-				return apierrors.IsNotFound(err)
-			}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).Should(BeTrue())
+			createForSpec(ctx, ns)
 		})
 
 		It("should handle resources in terminating namespace", func() {
@@ -290,7 +272,7 @@ var _ = Describe("Failure Scenarios", func() {
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			createForSpec(ctx, tenant)
 
 			job := &v1alpha1.AgentJob{
 				ObjectMeta: metav1.ObjectMeta{Name: "term-job", Namespace: nsName},
@@ -312,6 +294,15 @@ var _ = Describe("Failure Scenarios", func() {
 				}, updated)).To(Succeed())
 				g.Expect(updated.Status.Phase).To(Equal("Running"))
 			}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+
+			// Wait for the Pod too: one still pulling its image is slow to delete
+			// and holds up the namespace removal.
+			Eventually(func(g Gomega) {
+				pods := &corev1.PodList{}
+				g.Expect(k8sClient.List(ctx, pods, client.InNamespace(nsName))).To(Succeed())
+				g.Expect(pods.Items).To(HaveLen(1))
+				g.Expect(pods.Items[0].Status.Phase).To(Equal(corev1.PodRunning))
+			}).WithTimeout(2 * time.Minute).WithPolling(500 * time.Millisecond).Should(Succeed())
 
 			// Delete the namespace (this will cascade delete all resources)
 			Expect(k8sClient.Delete(ctx, ns)).To(Succeed())
@@ -345,23 +336,19 @@ var _ = Describe("Failure Scenarios", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("failure-concurrent-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("failure-concurrent-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			createForSpec(ctx, ns)
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("tenant-%d", testCounter), Namespace: nsName},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("tenant-%d", testCounter)), Namespace: nsName},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			_ = k8sClient.Delete(ctx, ns)
+			createForSpec(ctx, tenant)
 		})
 
 		It("should handle concurrent job creations", func() {

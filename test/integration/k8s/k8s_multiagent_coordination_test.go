@@ -35,24 +35,19 @@ var _ = Describe("K8s Multi-Agent Coordination", func() {
 
 		BeforeEach(func() {
 			testCounter = nextCounter(&testCounter)
-			nsName = fmt.Sprintf("multiagent-test-%d", testCounter)
+			nsName = uniqueName(fmt.Sprintf("multiagent-test-%d", testCounter))
 			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			createForSpec(ctx, ns)
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("tenant-multi-%d", testCounter)},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("tenant-multi-%d", testCounter))},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			_ = k8sClient.Delete(ctx, ns)
+			createForSpec(ctx, tenant)
 		})
 
 		It("should coordinate coordinator and worker agents", func() {

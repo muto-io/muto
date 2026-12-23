@@ -114,18 +114,19 @@ jobs:
           script: |
             const pr = context.payload.pull_request;
 
-            try {
-              await github.rest.pulls.enableAutoMerge({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                pull_number: pr.number,
-                merge_method: 'squash'
-              });
-              console.log('✅ Auto-merge enabled (will merge when checks pass)');
-            } catch (error) {
-              if (error.status === 404 || error.message.includes('Merge queue')) {
-                console.log('ℹ️ Auto-merge not available (may use merge queue)');
-              } else {
-                console.log(`⚠️ Could not enable auto-merge: ${error.message}`);
-              }
+            if (pr.auto_merge) {
+              console.log('ℹ️ Auto-merge already enabled');
+              return;
             }
+
+            // Auto-merge only exists in the GraphQL API. Errors are not caught,
+            // so that a failure to enable it fails the job.
+            await github.graphql(
+              `mutation($id: ID!) {
+                enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH }) {
+                  clientMutationId
+                }
+              }`,
+              { id: pr.node_id }
+            );
+            console.log('✅ Auto-merge enabled (merges once branch requirements are met)');

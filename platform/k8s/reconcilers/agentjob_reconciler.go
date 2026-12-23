@@ -138,6 +138,9 @@ func (r *AgentJobReconciler) reconcilePending(ctx context.Context, job *v1alpha1
 		}
 	}
 	totalAgents := len(ids)
+	if totalAgents == 0 {
+		return r.failEmptyJob(ctx, job)
+	}
 	now := metav1.Now()
 	job.Status.Phase = "Running"
 	job.Status.ActiveAgents = int32(totalAgents)
@@ -263,8 +266,27 @@ func (r *AgentJobReconciler) adoptLegacyPods(ctx context.Context, job *v1alpha1.
 		if err := r.Status().Update(ctx, job); err != nil {
 			return ctrl.Result{}, err
 		}
+	} else if len(job.Spec.Agents) == 0 {
+		return r.failEmptyJob(ctx, job)
 	}
 	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+}
+
+// failEmptyJob fails an agentless job created before the CRD rejected them.
+func (r *AgentJobReconciler) failEmptyJob(ctx context.Context, job *v1alpha1.AgentJob) (ctrl.Result, error) {
+	now := metav1.Now()
+	job.Status.Phase = "Failed"
+	job.Status.CompletedAt = &now
+	job.Status.ActiveAgents = 0
+	job.Status.AgentIDs = nil
+	job.Status.AgentKeys = nil
+	if err := r.Status().Update(ctx, job); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Both calls, so the failure is counted and the gauges don't change.
+	metrics.JobStarted(job.Spec.TenantRef, 0)
+	metrics.JobFinished(job.Spec.TenantRef, "failed", time.Time{}, 0)
+	return ctrl.Result{RequeueAfter: time.Duration(job.Spec.TTLAfterCompletion) * time.Second}, nil
 }
 
 func (r *AgentJobReconciler) reconcileTerminal(ctx context.Context, job *v1alpha1.AgentJob) (ctrl.Result, error) {
@@ -312,9 +334,14 @@ func (r *AgentJobReconciler) finalizeAgentJob(ctx context.Context, job *v1alpha1
 	if err := r.terminateAgents(ctx, job); err != nil {
 		return ctrl.Result{}, err
 	}
+	wasRunning := job.Status.Phase == "Running"
 	controllerutil.RemoveFinalizer(job, agentJobFinalizer)
 	if err := r.Update(ctx, job); err != nil {
 		return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", err)
+	}
+	// After the finalizer removal, so a retry counts once.
+	if wasRunning {
+		metrics.JobDeleted(job.Spec.TenantRef, job.Status.ActiveAgents)
 	}
 	return ctrl.Result{}, nil
 }

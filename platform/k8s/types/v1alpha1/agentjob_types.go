@@ -22,6 +22,7 @@ type AgentJobSpec struct {
 	Trigger TriggerSpec `json:"trigger"`
 	// Agents lists the agent roles to spawn for this job.
 	// At least one agent role is required.
+	// +kubebuilder:validation:MinItems=1
 	Agents []AgentRoleSpec `json:"agents"`
 	// MessageBus configures the message bus topic for agent communication.
 	MessageBus JobBusSpec `json:"messageBus,omitempty"`

@@ -48,6 +48,7 @@ func TestRecordingFunctionsAreInertBeforeInit(t *testing.T) {
 	RecordReconcile(context.Background(), "tenant", "success", 0.01)
 	RecordJobStarted(context.Background(), "acme", 2)
 	RecordJobFinished(context.Background(), "acme", "succeeded", 1.5, true, 2)
+	RecordJobDeleted(context.Background(), "acme", 2)
 }
 
 func TestRecordReconcileEmitsCounterAndHistogram(t *testing.T) {

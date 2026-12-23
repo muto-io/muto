@@ -991,3 +991,155 @@ func TestAgentJobReconcilerUnseenMissingAgentStillFails(t *testing.T) {
 		t.Errorf("phase = %q, want Failed", got.Status.Phase)
 	}
 }
+
+// gaugeFixture uses a tenant per test, as the metrics are package-global.
+func gaugeFixture(tenantName string) (*v1alpha1.Tenant, *v1alpha1.AgentJob, *runtime.Scheme, types.NamespacedName) {
+	tenant, job, scheme := pendingFixture("spawn-ns")
+	tenant.Name = tenantName
+	job.Spec.TenantRef = tenantName
+	return tenant, job, scheme, types.NamespacedName{Name: job.Name, Namespace: job.Namespace}
+}
+
+func assertGauges(t *testing.T, tenant string, agents, depth float64) {
+	t.Helper()
+	if got := testutil.ToFloat64(metrics.AgentsRunning.WithLabelValues(tenant)); got != agents {
+		t.Errorf("AgentsRunning{%s} = %v, want %v", tenant, got, agents)
+	}
+	if got := testutil.ToFloat64(metrics.JobQueueDepth.WithLabelValues(tenant)); got != depth {
+		t.Errorf("JobQueueDepth{%s} = %v, want %v", tenant, got, depth)
+	}
+}
+
+func assertJobsTotal(t *testing.T, tenant string, succeeded, failed float64) {
+	t.Helper()
+	if got := testutil.ToFloat64(metrics.JobsTotal.WithLabelValues(tenant, "succeeded")); got != succeeded {
+		t.Errorf("JobsTotal{%s,succeeded} = %v, want %v", tenant, got, succeeded)
+	}
+	if got := testutil.ToFloat64(metrics.JobsTotal.WithLabelValues(tenant, "failed")); got != failed {
+		t.Errorf("JobsTotal{%s,failed} = %v, want %v", tenant, got, failed)
+	}
+}
+
+func TestAgentJobReconcilerDeletingRunningJobLowersGauges(t *testing.T) {
+	const name = "gauge-delete-tenant"
+	tenant, job, scheme, key := gaugeFixture(name)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant, job).
+		WithStatusSubresource(&v1alpha1.AgentJob{}).Build()
+	r := &reconcilers.AgentJobReconciler{Client: fakeClient, Scheme: scheme, Adapter: newFakeAdapter()}
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: key}
+
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	assertGauges(t, name, 2, 1)
+
+	if err := fakeClient.Get(ctx, key, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := fakeClient.Delete(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+
+	assertGauges(t, name, 0, 0)
+	assertJobsTotal(t, name, 0, 0)
+}
+
+func TestAgentJobReconcilerDeleteConflictLowersGaugesOnce(t *testing.T) {
+	const name = "gauge-conflict-tenant"
+	tenant, job, scheme, key := gaugeFixture(name)
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant, job).
+		WithStatusSubresource(&v1alpha1.AgentJob{}).Build()
+	failRemoval := true
+	fakeClient := interceptor.NewClient(base, interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if failRemoval && !obj.GetDeletionTimestamp().IsZero() {
+				failRemoval = false
+				return fmt.Errorf("injected conflict")
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	r := &reconcilers.AgentJobReconciler{Client: fakeClient, Scheme: scheme, Adapter: newFakeAdapter()}
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: key}
+
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Get(ctx, key, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Delete(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err == nil {
+		t.Fatal("expected the injected conflict")
+	}
+	assertGauges(t, name, 2, 1)
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+
+	assertGauges(t, name, 0, 0)
+}
+
+func TestAgentJobReconcilerDeletingUnstartedOrFinishedJobKeepsGauges(t *testing.T) {
+	for _, phase := range []string{"Pending", "Succeeded"} {
+		t.Run(phase, func(t *testing.T) {
+			name := "gauge-keep-" + strings.ToLower(phase)
+			_, job, scheme, key := gaugeFixture(name)
+			job.Finalizers = []string{"muto.io/agentjob-cleanup"}
+			job.Status.Phase = phase
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).
+				WithStatusSubresource(&v1alpha1.AgentJob{}).Build()
+			r := &reconcilers.AgentJobReconciler{Client: fakeClient, Scheme: scheme, Adapter: newFakeAdapter()}
+			ctx := context.Background()
+
+			if err := fakeClient.Delete(ctx, job); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatal(err)
+			}
+
+			assertGauges(t, name, 0, 0)
+		})
+	}
+}
+
+func TestAgentJobReconcilerEmptyAgentsFails(t *testing.T) {
+	for _, phase := range []string{"", "Pending", "Running"} {
+		t.Run("phase="+phase, func(t *testing.T) {
+			name := "empty-agents-" + strings.ToLower(phase)
+			tenant, job, scheme, key := gaugeFixture(name)
+			job.Spec.Agents = []v1alpha1.AgentRoleSpec{}
+			job.Status.Phase = phase
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant, job).
+				WithStatusSubresource(&v1alpha1.AgentJob{}).Build()
+			adapter := newFakeAdapter()
+			r := &reconcilers.AgentJobReconciler{Client: fakeClient, Scheme: scheme, Adapter: adapter}
+			ctx := context.Background()
+
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatal(err)
+			}
+			got := &v1alpha1.AgentJob{}
+			if err := fakeClient.Get(ctx, key, got); err != nil {
+				t.Fatal(err)
+			}
+
+			if got.Status.Phase != "Failed" || got.Status.CompletedAt == nil {
+				t.Errorf("expected Failed with CompletedAt, got %q %v", got.Status.Phase, got.Status.CompletedAt)
+			}
+			if adapter.nextID != 0 {
+				t.Errorf("expected no spawn, got %d", adapter.nextID)
+			}
+			assertJobsTotal(t, name, 0, 1)
+			assertGauges(t, name, 0, 0)
+		})
+	}
+}

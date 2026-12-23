@@ -111,6 +111,8 @@ The endpoint also exposes Go runtime (`go_*`) and process (`process_*`) metrics.
 | `muto_agents_running` | gauge | `tenant` | Agent pods currently running |
 | `muto_job_queue_depth` | gauge | `tenant` | AgentJobs currently in the `Running` phase (despite the name, this does not include `Pending` jobs - see Known Limitations) |
 
+Deleting a `Running` job lowers `muto_agents_running` and `muto_job_queue_depth`. It is not counted in `muto_jobs_total` or `muto_job_duration_seconds`, because the job never succeeded or failed.
+
 `muto_reconciliations_total{reconciler="agentjob",result="success"}` is dominated by `AgentJobReconciler`'s 5-second polling requeue while a job runs (unlike `controller_runtime_reconcile_total`, which separates `requeue_after` from `success`) - expect a high baseline rate, not an anomaly.
 
 Labeled histograms and gauges appear only after their first observation. For example, `controller_runtime_reconcile_time_seconds` and `workqueue_depth` show up once the operator has reconciled an object.
@@ -369,7 +371,7 @@ Without the secret the workflow logs a notice and succeeds, so forks are unaffec
 - The metrics endpoint is plain HTTP without authentication. Restrict access with a NetworkPolicy.
 - `/readyz` doesn't reflect API server connectivity or cache sync.
 - A K8s `AgentJob` CR created directly, outside the MCP scheduler, gets its own disconnected span tree from `AgentJobReconciler` - reconcile is watch-triggered, with no causal link back to whatever created the resource. The MCP-scheduled path (tool call → scheduler → platform adapter) *is* a single trace; see [Distributed Tracing](#distributed-tracing).
-- `muto_agents_running` and `muto_job_queue_depth` can read stale or negative values across an operator restart or if a running AgentJob is deleted directly.
+- `muto_agents_running` and `muto_job_queue_depth` restart at zero with the operator. A job that started before a restart and is finished or deleted afterwards takes them below their real level, possibly below zero.
 - `muto-mcp` has no observability endpoints.
 
 ---

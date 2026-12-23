@@ -91,6 +91,8 @@ metadata:
 - **Description**: Maximum number of concurrent instances for this agent role
 - **Example**: `3` (allows up to 3 parallel instances)
 
+**Agent names**: an agent is named `<job>-<role>`, or `<job>-<role>-<index>` when the job has several agents with that role, whether from `maxReplicas` or from listing the role in more than one `agents` entry. This is the Pod name on Kubernetes, and part of the task name on CloudFoundry. Avoid a role that matches another role plus an index (`worker-1` beside a repeated `worker`): both agents get the same name.
+
 #### `spec.messageBus` (object)
 - **Required**: no
 - **Description**: Configures message bus topic for agent-to-agent communication

@@ -31,6 +31,21 @@ var _ = Describe("CF Adapter E2E", func() {
 	})
 
 	Describe("SpawnAgent", func() {
+		It("should reuse the task when a spawn is retried", func() {
+			spec := &agent.Spec{
+				TenantRef: "tenant-retry",
+				Agents:    []agent.AgentRole{{Role: "executor", Command: "echo hello"}},
+				Name:      "job-executor",
+				JobUID:    "uid-retry",
+			}
+
+			first, err := adapter.SpawnAgent(ctx, spec)
+			Expect(err).NotTo(HaveOccurred())
+			again, err := adapter.SpawnAgent(ctx, spec)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(again).To(Equal(first))
+		})
+
 		It("should spawn a task and return a task GUID", func() {
 			spec := &agent.Spec{
 				TenantRef: "tenant-1",

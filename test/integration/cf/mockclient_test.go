@@ -264,6 +264,36 @@ func (c *MockCFClient) RunTask(ctx context.Context, appGUID string, req cf.TaskR
 	return &task, nil
 }
 
+// FindTaskByName returns the app's first task with the given name, or nil.
+func (c *MockCFClient) FindTaskByName(ctx context.Context, appGUID, name string) (*resource.Task, error) {
+	listURL := c.baseURL + "/v3/apps/" + appGUID + "/tasks?names=" + url.QueryEscape(name)
+	req, err := http.NewRequestWithContext(ctx, "GET", listURL, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("failed to list tasks: status %d", resp.StatusCode)
+	}
+
+	var list struct {
+		Resources []*resource.Task `json:"resources"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		return nil, err
+	}
+	if len(list.Resources) == 0 {
+		return nil, nil
+	}
+	return list.Resources[0], nil
+}
+
 // GetTask fetches the current state of a task by its GUID.
 func (c *MockCFClient) GetTask(ctx context.Context, taskGUID string) (*resource.Task, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/v3/tasks/"+taskGUID, nil)

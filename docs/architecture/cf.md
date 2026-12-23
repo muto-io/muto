@@ -87,6 +87,12 @@ A CF Task is a short-lived process that runs to completion:
 4. **FAILED** -> Task exited with non-zero code
 5. **CANCELLED** -> Task was terminated
 
+### Task names and retries
+
+A task spawned for an AgentJob is named `<job>-<role>-<job UID>`, or `<job>-<role>-<index>-<job UID>` when the job has several agents with that role. Commas and percent signs become `_`, and a name over 255 characters is shortened with a hash.
+
+Before starting a task, the operator looks for one with that exact name on the role's runner app. If it exists, in any state, it is reused, so a retry does not run the agent twice. Tasks that Cloud Foundry recorded but never started are ignored. Spawns outside an AgentJob, such as through the MCP server, are named `<tenant>-<role>` and always start a new task.
+
 ## Multi-Tenancy on CloudFoundry
 
 Tenant isolation via CF spaces and RBAC:

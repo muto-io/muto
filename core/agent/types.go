@@ -54,6 +54,8 @@ type Spec struct {
 	// JobID is the originating AgentJob's name; empty when spawned outside a
 	// CRD-backed job (e.g. via the MCP scheduler).
 	JobID string
+	// JobUID is that AgentJob's UID. Empty outside a CRD-backed job.
+	JobUID string
 }
 
 type Status struct {

@@ -85,7 +85,7 @@ func (r *AgentJobReconciler) reconcilePending(ctx context.Context, job *v1alpha1
 
 	// Claim the job before spawning anything. The status write carries the
 	// object's resourceVersion, so a stale cached copy fails here instead of
-	// spawning a second set of agents (CF tasks are not idempotent).
+	// spawning from an outdated spec or status.
 	job.Status.Phase = "Pending"
 	if err := r.Status().Update(ctx, job); err != nil {
 		return ctrl.Result{}, fmt.Errorf("claim agentjob: %w", err)
@@ -101,8 +101,14 @@ func (r *AgentJobReconciler) reconcilePending(ctx context.Context, job *v1alpha1
 		saved[spentKeys[i]] = id
 	}
 
+	// Count per role, not per entry, so repeated roles get unique names.
+	roleTotals := map[string]int32{}
+	for _, roleSpec := range job.Spec.Agents {
+		roleTotals[roleSpec.Role] += max(roleSpec.MaxReplicas, 1)
+	}
+
 	var ids, keys []string
-	perRole := map[string]int{}
+	perRole := map[string]int32{}
 	for _, roleSpec := range job.Spec.Agents {
 		replicas := roleSpec.MaxReplicas
 		if replicas == 0 {
@@ -110,12 +116,13 @@ func (r *AgentJobReconciler) reconcilePending(ctx context.Context, job *v1alpha1
 		}
 
 		for i := int32(0); i < replicas; i++ {
-			key := fmt.Sprintf("%s/%d", roleSpec.Role, perRole[roleSpec.Role])
+			index := perRole[roleSpec.Role]
+			key := fmt.Sprintf("%s/%d", roleSpec.Role, index)
 			perRole[roleSpec.Role]++
 			id, ok := saved[key]
 			if !ok {
 				var err error
-				id, err = r.Adapter.SpawnAgent(ctx, r.buildAgentSpec(job, roleSpec, tenant, replicas, i))
+				id, err = r.Adapter.SpawnAgent(ctx, r.buildAgentSpec(job, roleSpec, tenant, roleTotals[roleSpec.Role], index))
 				if err != nil {
 					return ctrl.Result{}, goerrors.Join(fmt.Errorf("spawn agent: %w", err), r.trackAgents(ctx, job, spent, spentKeys))
 				}
@@ -369,10 +376,8 @@ func inJobNamespace(job *v1alpha1.AgentJob, agentID string) bool {
 }
 
 // buildAgentSpec translates one AgentJob role/replica into the generic
-// agent.Spec the PlatformAdapter understands. The pod-naming scheme matches
-// what the reconciler used to build directly: a plain "<job>-<role>" name
-// when there is a single replica, "<job>-<role>-<index>" when there are
-// several.
+// agent.Spec the PlatformAdapter understands. The name is "<job>-<role>", plus
+// "-<index>" when the job has several agents with that role.
 func (r *AgentJobReconciler) buildAgentSpec(
 	job *v1alpha1.AgentJob,
 	roleSpec v1alpha1.AgentRoleSpec,
@@ -395,6 +400,7 @@ func (r *AgentJobReconciler) buildAgentSpec(
 		Name:      name,
 		Namespace: job.Namespace,
 		JobID:     job.Name,
+		JobUID:    string(job.UID),
 		Labels: map[string]string{
 			"muto.io/tenant": job.Spec.TenantRef,
 			"muto.io/job":    job.Name,

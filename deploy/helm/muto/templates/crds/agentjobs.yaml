@@ -59,8 +59,8 @@ spec:
                       type: string
                     image:
                       description: |-
-                        Image is the container image to run when deploying on Kubernetes.
-                        Required when MUTO_PLATFORM=k8s.
+                        Image is the agent's container image. Required when MUTO_PLATFORM=k8s.
+                        On CF, a staged app muto-<tenant>-<role> takes precedence over it.
                       type: string
                     maxReplicas:
                       description: |-

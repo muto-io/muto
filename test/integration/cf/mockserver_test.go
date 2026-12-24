@@ -284,7 +284,18 @@ func (mcs *MockCFServer) listTasks(w http.ResponseWriter, r *http.Request) {
 	defer mcs.mu.RUnlock()
 
 	tasks := make([]*resource.Task, 0)
+	name := r.URL.Query().Get("names")
+	spaceGUID := r.URL.Query().Get("space_guids")
 	for _, task := range mcs.tasks {
+		if name != "" && task.Name != name {
+			continue
+		}
+		if spaceGUID != "" {
+			app := mcs.apps[task.Relationships.App.Data.GUID]
+			if app == nil || app.Relationships.Space.Data.GUID != spaceGUID {
+				continue
+			}
+		}
 		tasks = append(tasks, task)
 	}
 
@@ -372,7 +383,7 @@ func (mcs *MockCFServer) createTask(w http.ResponseWriter, r *http.Request) {
 		"exit 1",
 		"/nonexistent/command",
 		"kill -9",
-		"yes | tr -d ' ' > /dev/null",
+		"tail /dev/zero",
 	}
 	for _, pattern := range failPatterns {
 		if req.Command == pattern || strings.Contains(req.Command, pattern) {

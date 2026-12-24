@@ -146,7 +146,7 @@ Muto includes a comprehensive e2e test suite organized by platform with **50+ te
 - **Integration**: Helm deployment, A2A protocol, MCP roundtrip, tenant isolation, TTL cleanup
 
 ### CloudFoundry E2E Tests (11 tests)
-- **Setup**: Real CF cluster initialization via environment variables
+- **Setup**: Real Cloud Foundry (CF on kind in CI) or a mock server
 - **Lifecycle**: Task creation, execution, completion on CF
 - **Multi-Agent**: Role orchestration and worker coordination on CF
 - **Failure Scenarios**: Task timeouts, crashes, invalid commands, OOM handling
@@ -160,10 +160,7 @@ Muto includes a comprehensive e2e test suite organized by platform with **50+ te
 # Run all K8s e2e tests (K3s cluster spun up automatically)
 make test-integration-k8s
 
-# Run all CF e2e tests (requires CF credentials)
-export CF_E2E_API_URL=https://api.cf.your-domain.com
-export CF_E2E_USERNAME=admin
-export CF_E2E_PASSWORD=password
+# Run all CF e2e tests (mock server unless CF_E2E_API_URL is set)
 make test-integration-cf
 
 # Run both K8s and CF e2e tests

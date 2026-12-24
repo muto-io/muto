@@ -4,13 +4,17 @@ package cf_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/cloudfoundry/go-cfclient/v3/config"
+	"github.com/muto-io/muto/core/agent"
 	"github.com/muto-io/muto/platform/cf"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
@@ -102,7 +106,7 @@ func TestFindTaskByName(t *testing.T) {
 	newClient := func(t *testing.T, tasks func(srvURL string, w http.ResponseWriter, r *http.Request)) cf.CFClient {
 		t.Helper()
 		srv := newFakeCFAPIServer(t)
-		srv.Config.Handler.(*http.ServeMux).HandleFunc("/v3/apps/app-1/tasks", func(w http.ResponseWriter, r *http.Request) {
+		srv.Config.Handler.(*http.ServeMux).HandleFunc("/v3/tasks", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			tasks(srv.URL, w, r)
 		})
@@ -132,10 +136,10 @@ func TestFindTaskByName(t *testing.T) {
 				reply(w, "", "task-new")
 				return
 			}
-			reply(w, srvURL+"/v3/apps/app-1/tasks?page=2&per_page=50", "task-old")
+			reply(w, srvURL+"/v3/tasks?page=2&per_page=50", "task-old")
 		})
 
-		task, err := client.FindTaskByName(context.Background(), "app-1", "job-worker-uid")
+		task, err := client.FindTaskByName(context.Background(), "space-1", "job-worker-uid")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -143,7 +147,7 @@ func TestFindTaskByName(t *testing.T) {
 			t.Fatalf("expected task-old, got %+v", task)
 		}
 		first := queries[0]
-		if first.Get("names") != "job-worker-uid" || first.Get("order_by") != "created_at" || first.Has("states") {
+		if first.Get("names") != "job-worker-uid" || first.Get("space_guids") != "space-1" || first.Get("order_by") != "created_at" || first.Has("states") {
 			t.Errorf("unexpected query %v", first)
 		}
 	})
@@ -172,7 +176,7 @@ func TestFindTaskByName(t *testing.T) {
 				client := newClient(t, func(_ string, w http.ResponseWriter, _ *http.Request) {
 					_ = json.NewEncoder(w).Encode(map[string]any{"pagination": map[string]any{}, "resources": tc.resources})
 				})
-				task, err := client.FindTaskByName(context.Background(), "app-1", "job-worker-uid")
+				task, err := client.FindTaskByName(context.Background(), "space-1", "job-worker-uid")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -189,7 +193,7 @@ func TestFindTaskByName(t *testing.T) {
 
 	t.Run("no match", func(t *testing.T) {
 		client := newClient(t, func(_ string, w http.ResponseWriter, _ *http.Request) { reply(w, "") })
-		task, err := client.FindTaskByName(context.Background(), "app-1", "job-worker-uid")
+		task, err := client.FindTaskByName(context.Background(), "space-1", "job-worker-uid")
 		if err != nil || task != nil {
 			t.Fatalf("expected nil, nil; got %+v, %v", task, err)
 		}
@@ -199,7 +203,7 @@ func TestFindTaskByName(t *testing.T) {
 		client := newClient(t, func(_ string, w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 		})
-		task, err := client.FindTaskByName(context.Background(), "app-1", "job-worker-uid")
+		task, err := client.FindTaskByName(context.Background(), "space-1", "job-worker-uid")
 		if err == nil || task != nil {
 			t.Fatalf("expected an error and no task; got %+v, %v", task, err)
 		}
@@ -231,4 +235,142 @@ func TestNameFiltersEscapeCommasAndPercent(t *testing.T) {
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("names filters = %v, want %v", names, want)
 	}
+}
+
+func TestPushAppDockerImage(t *testing.T) {
+	type build struct {
+		state string
+		age   time.Duration
+	}
+	type fake struct {
+		appExists, hasDroplet bool
+		latest                *build // the app's newest build
+	}
+	run := func(t *testing.T, f fake) (posted map[string]map[string]any, err error) {
+		t.Helper()
+		posted = map[string]map[string]any{}
+		srv := newFakeCFAPIServer(t)
+		mux := srv.Config.Handler.(*http.ServeMux)
+		reply := func(w http.ResponseWriter, status int, body map[string]any) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(body)
+		}
+		handle := func(pattern string, h func(w http.ResponseWriter)) {
+			mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					body := map[string]any{}
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					posted[r.Method+" "+r.URL.Path] = body
+				}
+				h(w)
+			})
+		}
+		page := func(resources ...any) map[string]any {
+			return map[string]any{"pagination": map[string]any{}, "resources": append([]any{}, resources...)}
+		}
+		handle("GET /v3/apps", func(w http.ResponseWriter) {
+			if f.appExists {
+				reply(w, http.StatusOK, page(map[string]any{"guid": "app-1", "name": "runner"}))
+				return
+			}
+			reply(w, http.StatusOK, page())
+		})
+		handle("POST /v3/apps", func(w http.ResponseWriter) {
+			reply(w, http.StatusCreated, map[string]any{"guid": "app-1", "name": "runner"})
+		})
+		handle("GET /v3/apps/app-1/relationships/current_droplet", func(w http.ResponseWriter) {
+			if f.hasDroplet {
+				reply(w, http.StatusOK, map[string]any{"data": map[string]any{"guid": "droplet-1"}})
+				return
+			}
+			reply(w, http.StatusNotFound, map[string]any{"errors": []any{map[string]any{"code": 10010, "title": "CF-ResourceNotFound"}}})
+		})
+		handle("GET /v3/apps/app-1/builds", func(w http.ResponseWriter) {
+			if f.latest == nil {
+				reply(w, http.StatusOK, page())
+				return
+			}
+			reply(w, http.StatusOK, page(map[string]any{
+				"guid": "build-1", "state": f.latest.state, "error": "no such image",
+				"updated_at": time.Now().Add(-f.latest.age).Format(time.RFC3339),
+				"droplet":    map[string]any{"guid": "droplet-1"},
+			}))
+		})
+		handle("POST /v3/packages", func(w http.ResponseWriter) {
+			reply(w, http.StatusCreated, map[string]any{"guid": "package-1", "type": "docker", "data": map[string]any{"image": "busybox:1"}})
+		})
+		handle("POST /v3/builds", func(w http.ResponseWriter) {
+			reply(w, http.StatusCreated, map[string]any{"guid": "build-2", "state": "STAGING"})
+		})
+		handle("PATCH /v3/apps/app-1/relationships/current_droplet", func(w http.ResponseWriter) {
+			reply(w, http.StatusOK, map[string]any{"data": map[string]any{"guid": "droplet-1"}})
+		})
+
+		client, err := cf.NewRealCFClient(srv.URL, "user", "pass")
+		if err != nil {
+			t.Fatalf("NewRealCFClient: %v", err)
+		}
+		app, err := client.PushApp(context.Background(), cf.PushRequest{Name: "runner", SpaceGUID: "space-1", DockerImage: "busybox:1"})
+		if err == nil && app.GUID != "app-1" {
+			t.Errorf("app GUID = %q", app.GUID)
+		}
+		return posted, err
+	}
+	const setDroplet = "PATCH /v3/apps/app-1/relationships/current_droplet"
+
+	t.Run("creates a new app and starts staging", func(t *testing.T) {
+		posted, err := run(t, fake{})
+		if !errors.Is(err, agent.ErrNotReady) {
+			t.Fatalf("expected ErrNotReady, got %v", err)
+		}
+		for _, call := range []string{"POST /v3/apps", "POST /v3/packages", "POST /v3/builds"} {
+			if posted[call] == nil {
+				t.Errorf("missing %s", call)
+			}
+		}
+		// CF rejects an image in the app's lifecycle; it belongs to the package.
+		want := map[string]any{"type": "docker", "data": map[string]any{}}
+		if got := posted["POST /v3/apps"]["lifecycle"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("lifecycle = %v", got)
+		}
+	})
+
+	t.Run("leaves a staged app alone", func(t *testing.T) {
+		posted, err := run(t, fake{appExists: true, hasDroplet: true})
+		if err != nil || len(posted) != 0 {
+			t.Errorf("expected no writes and no error, got %v, %v", posted, err)
+		}
+	})
+
+	t.Run("waits for a running build", func(t *testing.T) {
+		posted, err := run(t, fake{appExists: true, latest: &build{state: "STAGING"}})
+		if !errors.Is(err, agent.ErrNotReady) || len(posted) != 0 {
+			t.Errorf("expected ErrNotReady and no writes, got %v, %v", err, posted)
+		}
+	})
+
+	t.Run("uses a finished build", func(t *testing.T) {
+		posted, err := run(t, fake{appExists: true, latest: &build{state: "STAGED"}})
+		if err != nil || len(posted) != 1 || posted[setDroplet] == nil {
+			t.Errorf("expected only the droplet to be set, got %v, %v", posted, err)
+		}
+	})
+
+	t.Run("reports a fresh failure", func(t *testing.T) {
+		posted, err := run(t, fake{appExists: true, latest: &build{state: "FAILED"}})
+		if err == nil || errors.Is(err, agent.ErrNotReady) || !strings.Contains(err.Error(), "no such image") {
+			t.Fatalf("expected the build error, got %v", err)
+		}
+		if len(posted) != 0 {
+			t.Errorf("expected no writes, got %v", posted)
+		}
+	})
+
+	t.Run("stages again after an old failure", func(t *testing.T) {
+		posted, err := run(t, fake{appExists: true, latest: &build{state: "FAILED", age: time.Hour}})
+		if !errors.Is(err, agent.ErrNotReady) || posted["POST /v3/builds"] == nil {
+			t.Errorf("expected a new build, got %v, %v", err, posted)
+		}
+	})
 }

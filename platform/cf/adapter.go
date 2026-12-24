@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	cfclient "github.com/cloudfoundry/go-cfclient/v3/client"
 	"github.com/cloudfoundry/go-cfclient/v3/resource"
 	"github.com/muto-io/muto/core/agent"
 )
@@ -38,6 +39,10 @@ func NewCFAdapter(client CFClient, config CFAdapterConfig) *CFAdapter {
 // SpawnAgent resolves the tenant's CF space, ensures a runner app exists, then
 // starts a one-off task on that app.
 //
+// A staged app "muto-<tenant>-<role>" takes precedence over the role's Image.
+// Otherwise each image gets its own app, and the error is agent.ErrNotReady
+// while CF stages it.
+//
 // With a Name and a JobUID, a retry reuses the earlier task in any state.
 func (a *CFAdapter) SpawnAgent(ctx context.Context, spec *agent.Spec) (string, error) {
 	if len(spec.Agents) == 0 {
@@ -50,22 +55,22 @@ func (a *CFAdapter) SpawnAgent(ctx context.Context, spec *agent.Spec) (string, e
 		return "", fmt.Errorf("resolve space: %w", err)
 	}
 
-	runnerName := fmt.Sprintf("muto-%s-%s", spec.TenantRef, role.Role)
-	app, err := a.ensureRunnerApp(ctx, runnerName, spaceGUID, spec.TenantRef, role.Role)
-	if err != nil {
-		return "", fmt.Errorf("ensure runner app: %w", err)
-	}
-
 	name := spec.TenantRef + "-" + role.Role
 	if spec.Name != "" && spec.JobUID != "" {
 		name = taskName(spec.Name, spec.JobUID)
-		existing, err := a.client.FindTaskByName(ctx, app.GUID, name)
+		// Search the space, not one app: the role's image may have changed.
+		existing, err := a.client.FindTaskByName(ctx, spaceGUID, name)
 		if err != nil {
 			return "", fmt.Errorf("find task: %w", err)
 		}
 		if existing != nil {
 			return existing.GUID, nil
 		}
+	}
+
+	app, err := a.ensureRunnerApp(ctx, spaceGUID, spec.TenantRef, role)
+	if err != nil {
+		return "", fmt.Errorf("ensure runner app: %w", err)
 	}
 
 	task, err := a.client.RunTask(ctx, app.GUID, TaskRequest{
@@ -203,22 +208,38 @@ func (a *CFAdapter) resolveSpaceGUID(ctx context.Context, tenantID string) (stri
 	return spaceGUID, nil
 }
 
-type cfApp struct{ GUID string }
-
-// ensureRunnerApp returns a handle to the named CF app, pushing it first if it
-// does not yet exist in the given space.
-func (a *CFAdapter) ensureRunnerApp(ctx context.Context, name, spaceGUID, tenantID, role string) (*cfApp, error) {
+// ensureRunnerApp returns the runner app for the role in the given space.
+func (a *CFAdapter) ensureRunnerApp(ctx context.Context, spaceGUID, tenantID string, role agent.AgentRole) (*resource.App, error) {
+	name := fmt.Sprintf("muto-%s-%s", tenantID, role.Role)
 	app, err := a.client.GetAppByName(ctx, name, spaceGUID)
-	if err == nil {
-		return &cfApp{GUID: app.GUID}, nil
+	missing := errors.Is(err, cfclient.ErrNoResultsReturned)
+	if err != nil && !missing {
+		return nil, fmt.Errorf("get runner app %q: %w", name, err)
 	}
-	pushed, err := a.client.PushApp(ctx, PushRequest{
-		Name:      name,
-		SpaceGUID: spaceGUID,
-		EnvVars:   map[string]string{"MUTO_TENANT": tenantID, "MUTO_ROLE": role},
+	if role.Image == "" {
+		if missing {
+			return nil, fmt.Errorf("role %q has no image, so runner app %q must already exist: %w", role.Role, name, err)
+		}
+		return app, nil
+	}
+	if !missing {
+		staged, err := a.client.HasDroplet(ctx, app.GUID)
+		if err != nil {
+			return nil, fmt.Errorf("check runner app %q: %w", name, err)
+		}
+		if staged {
+			return app, nil
+		}
+	}
+	sum := sha256.Sum256([]byte(role.Image))
+	app, err = a.client.PushApp(ctx, PushRequest{
+		Name:        fmt.Sprintf("%s-%x", name, sum[:16]),
+		SpaceGUID:   spaceGUID,
+		DockerImage: role.Image,
+		EnvVars:     map[string]string{"MUTO_TENANT": tenantID, "MUTO_ROLE": role.Role},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("push runner app: %w", err)
 	}
-	return &cfApp{GUID: pushed.GUID}, nil
+	return app, nil
 }

@@ -11,11 +11,31 @@ make test-integration-k8s
 
 ### Run CF E2E Tests
 ```bash
-export CF_E2E_API_URL=https://api.cf.your-domain.com
-export CF_E2E_USERNAME=admin
-export CF_E2E_PASSWORD=password
 make test-integration-cf
 ```
+
+Without `CF_E2E_API_URL` the suite runs against an in-process mock server. With
+it, the suite runs against that Cloud Foundry and fails if it cannot connect.
+It needs an admin user (it creates a temporary org and deletes it afterwards)
+and the `diego_docker` feature flag.
+
+To run against [CF on kind](https://github.com/cloudfoundry/k8s-deployment), as
+CI does:
+
+```bash
+git clone --branch v0.27.0 https://github.com/cloudfoundry/k8s-deployment
+cd k8s-deployment
+make up && make login && make create-org
+. temp/secrets.sh
+export CF_E2E_API_URL=https://api.cf.127-0-0-1.nip.io
+export CF_E2E_USERNAME=ccadmin
+export CF_E2E_PASSWORD="$CC_ADMIN_PASSWORD"
+export SSL_CERT_FILE="$PWD/temp/certs/ca.crt"   # Linux
+cd /path/to/muto
+make test-integration-cf CF_TEST_TIMEOUT=20m
+```
+
+`make down` in `k8s-deployment` removes the cluster.
 
 ### Run Both
 ```bash
@@ -114,9 +134,9 @@ Located in `test/integration/cf/`
 
 ### Setup and Infrastructure (`e2e_setup_test.go`)
 
-- **Real CF Cluster Support**: Connects to existing CF instance via `CF_E2E_API_URL` environment variable
-- **kind-deployment Ready**: Framework prepared to integrate CloudFoundry's kind-deployment when needed
-- **Test Organization Management**: Creates/uses test organization and spaces for all e2e tests
+- **Real CF or mock**: Uses the CF at `CF_E2E_API_URL`, otherwise a mock server
+- **Test Organization Management**: Creates a temporary org and a space per test
+- **Adapter lifecycle** (`e2e_adapter_test.go`): Spawns, watches and terminates agents through the CF adapter
 
 ### Job Lifecycle (`e2e_job_lifecycle_test.go`)
 
@@ -200,27 +220,28 @@ ginkgo -v --focus="Stress" ./test/integration/k8s
 
 ### CloudFoundry Tests (Local)
 
-#### Prerequisites
+Without `CF_E2E_API_URL` the suite runs against an in-process mock server. With
+it, the suite runs against that Cloud Foundry and fails if it cannot connect.
+It needs an admin user (it creates a temporary org and deletes it afterwards)
+and the `diego_docker` feature flag.
 
-**Option A: Use existing CF instance**
+To run against [CF on kind](https://github.com/cloudfoundry/k8s-deployment), as
+CI does:
+
 ```bash
-export CF_E2E_API_URL=https://api.cf.your-domain.com
-export CF_E2E_USERNAME=admin
-export CF_E2E_PASSWORD=password
-
-# Create test org and spaces:
-cf create-org muto-e2e-test-org
-cf create-space -o muto-e2e-test-org muto-test-1
-cf create-space -o muto-e2e-test-org muto-test-2
-# ... create additional spaces as needed
+git clone --branch v0.27.0 https://github.com/cloudfoundry/k8s-deployment
+cd k8s-deployment
+make up && make login && make create-org
+. temp/secrets.sh
+export CF_E2E_API_URL=https://api.cf.127-0-0-1.nip.io
+export CF_E2E_USERNAME=ccadmin
+export CF_E2E_PASSWORD="$CC_ADMIN_PASSWORD"
+export SSL_CERT_FILE="$PWD/temp/certs/ca.crt"   # Linux
+cd /path/to/muto
+make test-integration-cf CF_TEST_TIMEOUT=20m
 ```
 
-**Option B: Use kind-deployment (framework prepared)**
-```bash
-git clone https://github.com/cloudfoundry/kind-deployment
-export KIND_DEPLOYMENT_PATH=/path/to/kind-deployment
-# Deployment will initialize CF cluster automatically
-```
+`make down` in `k8s-deployment` removes the cluster.
 
 #### Run CF Tests
 ```bash
@@ -229,9 +250,9 @@ make test-integration-cf
 
 Or with ginkgo:
 ```bash
-ginkgo -v --focus="Lifecycle" ./test/integration/cf
-ginkgo -v --focus="Isolation" ./test/integration/cf
-ginkgo -v --focus="Stress" ./test/integration/cf
+ginkgo -tags=integration -v --focus="Lifecycle" ./test/integration/cf
+ginkgo -tags=integration -v --focus="Isolation" ./test/integration/cf
+ginkgo -tags=integration -v --focus="Stress" ./test/integration/cf
 ```
 
 ### Run All E2E Tests
@@ -254,15 +275,7 @@ E2E tests run automatically via `.github/workflows/e2e-tests.yml`:
 
 For PRs:
 - **K8s tests** - Always run (required to pass)
-- **CF tests** - Run if `CF_E2E_API_URL` secret is configured (optional)
-
-To enable CF testing in CI/CD, configure GitHub secrets:
-
-Settings -> Secrets and Variables -> Actions
-
-- `CF_API_URL` - CloudFoundry API endpoint
-- `CF_USERNAME` - Admin username
-- `CF_PASSWORD` - Admin password
+- **CF tests** - Always run, against CF on kind created in the job (no secrets needed)
 
 ### Workflow Configuration
 
@@ -270,7 +283,7 @@ The workflow:
 1. Checks out latest code
 2. Sets up Go 1.26 environment
 3. Runs K8s e2e tests (always)
-4. Runs CF e2e tests (if CF credentials available)
+4. Deploys CF on kind and runs the CF e2e tests against it
 5. Uploads test results as artifacts (30-day retention)
 6. Reports pass/fail status
 
@@ -467,7 +480,6 @@ package cf_test
 
 import (
 	"fmt"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -478,25 +490,13 @@ import (
 var _ = Describe("My CF Feature", func() {
 	Describe("my test suite", func() {
 		var (
-			spaceName  string
 			spaceGUID  string
 			tenantName string
 		)
 
 		BeforeEach(func() {
-			if cfCluster == nil {
-				Skip("CF cluster not available")
-			}
-
-			spaceName = cfHelper.NextSpace()
 			tenantName = cfHelper.NextTenant()
-
-			space, err := cfCluster.Client.GetSpaceByName(ctx, cfTestOrgGUID, spaceName)
-			if err == nil {
-				spaceGUID = space.GUID
-			} else {
-				Skip("test space " + spaceName + " not found")
-			}
+			spaceGUID = testSpace(cfHelper.NextSpace())
 		})
 
 		It("should do something", func() {
@@ -506,7 +506,7 @@ var _ = Describe("My CF Feature", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			app, err := cfCluster.Client.PushApp(ctx, appReq)
+			app, err := pushApp(ctx, appReq) // waits for staging
 			Expect(err).NotTo(HaveOccurred())
 
 			taskReq := cf.TaskRequest{
@@ -517,7 +517,7 @@ var _ = Describe("My CF Feature", func() {
 			task, err := cfCluster.Client.RunTask(ctx, app.GUID, taskReq)
 			Expect(err).NotTo(HaveOccurred())
 
-			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "SUCCEEDED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "SUCCEEDED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 		})
 	})
@@ -549,13 +549,10 @@ func WaitForTaskState(ctx context.Context, client cf.CFClient, taskGUID, targetS
 
 #### CF Test Best Practices
 
-**Skip if CF not available** - Handle missing CF gracefully:
+**Create your own space** - `testSpace` works on both the mock and a real CF:
 ```go
 BeforeEach(func() {
-	if cfCluster == nil {
-		Skip("CF cluster not available")
-	}
-	// ... rest of setup
+	spaceGUID = testSpace(cfHelper.NextSpace())
 })
 ```
 
@@ -642,7 +639,7 @@ Eventually(func(g Gomega) {
 
 ### CF Test Issues
 
-**Test skips due to missing CF:**
+**Suite cannot connect to CF:**
 ```bash
 # Ensure environment variables are set
 echo $CF_E2E_API_URL
@@ -677,16 +674,12 @@ make test-integration-k8s 2>&1 | tail -100
 ginkgo -v --focus="lifecycle" ./test/integration/k8s
 ```
 
-### CF Tests Skip
+### CF Tests Use the Mock
+
+The suite uses the mock server whenever `CF_E2E_API_URL` is unset:
 
 ```bash
-# Verify CF credentials
 echo $CF_E2E_API_URL
-echo $CF_E2E_USERNAME
-
-# Create test org/spaces if missing
-cf create-org muto-e2e-test-org
-cf create-space -o muto-e2e-test-org muto-test-1
 ```
 
 ### Timeout Issues
@@ -696,8 +689,8 @@ Tests have default timeouts. To increase:
 # K8s: Increase pod startup timeout
 ginkgo -timeout 30m ./test/integration/k8s
 
-# CF: Increase task completion timeout
-ginkgo -timeout 15m ./test/integration/cf
+# CF: Increase the suite timeout
+make test-integration-cf CF_TEST_TIMEOUT=30m
 ```
 
 ---
@@ -731,10 +724,9 @@ Reference existing tests in these categories for patterns.
 
 ### CF Tests Only
 ```
-CF_E2E_API_URL          # CloudFoundry API endpoint (required for CF tests)
+CF_E2E_API_URL          # CloudFoundry API endpoint (unset: mock server)
 CF_E2E_USERNAME         # CF admin username
 CF_E2E_PASSWORD         # CF admin password
-KIND_DEPLOYMENT_PATH    # Path to kind-deployment repo (optional, for k8s-hosted CF)
 ```
 
 ### K8s Tests

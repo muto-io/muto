@@ -15,10 +15,10 @@ import (
 var _ = Describe("CF Tenant Isolation", func() {
 	Describe("e2e isolation and multi-tenancy", func() {
 		var (
-			space1GUID    string
-			space2GUID    string
-			tenant1Name   string
-			tenant2Name   string
+			space1GUID  string
+			space2GUID  string
+			tenant1Name string
+			tenant2Name string
 		)
 
 		BeforeEach(func() {
@@ -29,19 +29,8 @@ var _ = Describe("CF Tenant Isolation", func() {
 			tenant1Name = cfHelper.NextTenant()
 			tenant2Name = cfHelper.NextTenant()
 
-			space1, err := cfCluster.Client.GetSpaceByName(ctx, cfTestOrgGUID, cfHelper.NextSpace())
-			if err == nil {
-				space1GUID = space1.GUID
-			} else {
-				Skip("test space not found")
-			}
-
-			space2, err := cfCluster.Client.GetSpaceByName(ctx, cfTestOrgGUID, cfHelper.NextSpace())
-			if err == nil {
-				space2GUID = space2.GUID
-			} else {
-				Skip("test space not found")
-			}
+			space1GUID = testSpace(cfHelper.NextSpace())
+			space2GUID = testSpace(cfHelper.NextSpace())
 		})
 
 		It("should isolate tasks between tenants", func() {
@@ -55,7 +44,7 @@ var _ = Describe("CF Tenant Isolation", func() {
 				},
 			}
 
-			tenant1App, err := cfCluster.Client.PushApp(ctx, tenant1AppReq)
+			tenant1App, err := pushApp(ctx, tenant1AppReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			tenant2AppReq := cf.PushRequest{
@@ -67,7 +56,7 @@ var _ = Describe("CF Tenant Isolation", func() {
 				},
 			}
 
-			tenant2App, err := cfCluster.Client.PushApp(ctx, tenant2AppReq)
+			tenant2App, err := pushApp(ctx, tenant2AppReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run tasks for both tenants
@@ -88,10 +77,10 @@ var _ = Describe("CF Tenant Isolation", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify both tasks complete
-			err = WaitForTaskState(ctx, cfCluster.Client, task1.GUID, "SUCCEEDED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, task1.GUID, "SUCCEEDED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 
-			err = WaitForTaskState(ctx, cfCluster.Client, task2.GUID, "SUCCEEDED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, task2.GUID, "SUCCEEDED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify tasks ran to completion on different apps
@@ -112,7 +101,7 @@ var _ = Describe("CF Tenant Isolation", func() {
 				DockerImage: "busybox:latest",
 			}
 
-			tenant1App, err := cfCluster.Client.PushApp(ctx, tenant1AppReq)
+			tenant1App, err := pushApp(ctx, tenant1AppReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Run a task for tenant 1
@@ -155,7 +144,7 @@ var _ = Describe("CF Tenant Isolation", func() {
 
 			apps := make([]string, 0, len(appReqs))
 			for _, req := range appReqs {
-				app, err := cfCluster.Client.PushApp(ctx, req)
+				app, err := pushApp(ctx, req)
 				Expect(err).NotTo(HaveOccurred())
 				apps = append(apps, app.GUID)
 			}
@@ -172,7 +161,7 @@ var _ = Describe("CF Tenant Isolation", func() {
 				task, err := cfCluster.Client.RunTask(ctx, appGUID, taskReq)
 				Expect(err).NotTo(HaveOccurred())
 
-				err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "SUCCEEDED", 30*time.Second)
+				err = WaitForTaskState(ctx, cfCluster.Client, task.GUID, "SUCCEEDED", taskTimeout)
 				Expect(err).NotTo(HaveOccurred())
 			}
 		})
@@ -188,7 +177,7 @@ var _ = Describe("CF Tenant Isolation", func() {
 				},
 			}
 
-			tenant1App, err := cfCluster.Client.PushApp(ctx, tenant1AppReq)
+			tenant1App, err := pushApp(ctx, tenant1AppReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			tenant2AppReq := cf.PushRequest{
@@ -200,7 +189,7 @@ var _ = Describe("CF Tenant Isolation", func() {
 				},
 			}
 
-			tenant2App, err := cfCluster.Client.PushApp(ctx, tenant2AppReq)
+			tenant2App, err := pushApp(ctx, tenant2AppReq)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify each app is in different spaces (isolation)
@@ -215,7 +204,7 @@ var _ = Describe("CF Tenant Isolation", func() {
 			task1, err := cfCluster.Client.RunTask(ctx, tenant1App.GUID, task1Req)
 			Expect(err).NotTo(HaveOccurred())
 
-			err = WaitForTaskState(ctx, cfCluster.Client, task1.GUID, "SUCCEEDED", 30*time.Second)
+			err = WaitForTaskState(ctx, cfCluster.Client, task1.GUID, "SUCCEEDED", taskTimeout)
 			Expect(err).NotTo(HaveOccurred())
 		})
 	})

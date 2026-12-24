@@ -31,7 +31,7 @@ Options:
   -h, --help               show this help
 
 Environment variables of the suites (MUTO_USE_EXISTING_CLUSTER, KUBECONFIG,
-KIND_DEPLOYMENT_PATH, CF_E2E_*) are passed through unchanged.
+CF_E2E_*) are passed through unchanged.
 EOF
 }
 

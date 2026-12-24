@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package agent
 
-import "time"
+import (
+	"errors"
+	"time"
+)
+
+// ErrNotReady means the adapter is still preparing the agent; retry shortly.
+var ErrNotReady = errors.New("agent not ready to spawn")
 
 type Phase string
 
@@ -27,7 +33,7 @@ const (
 
 type AgentRole struct {
 	Role        string
-	Image       string  // K8s: container image ref
+	Image       string  // container image ref; see the adapter for how it is used
 	Command     string  // CF: task command to run on runner app
 	MaxReplicas int32
 }

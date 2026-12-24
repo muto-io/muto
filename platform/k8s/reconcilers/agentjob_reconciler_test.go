@@ -35,7 +35,8 @@ type fakeAdapter struct {
 	nextID     int
 	states     map[string]agent.EventType // terminal state per agent ID; absent = still running
 	terminated []string
-	failSpawn  int // 1-based SpawnAgent call that fails once; 0 = never
+	failSpawn  int   // 1-based SpawnAgent call that fails once; 0 = never
+	spawnErr   error // error of that failure; nil = a generic one
 	statusErr  map[string]error
 	polls      map[string]int // AgentStatus calls per agent ID
 	specs      []agent.Spec   // every SpawnAgent call
@@ -55,6 +56,9 @@ func (f *fakeAdapter) SpawnAgent(_ context.Context, spec *agent.Spec) (string, e
 	f.nextID++
 	f.specs = append(f.specs, *spec)
 	if f.nextID == f.failSpawn {
+		if f.spawnErr != nil {
+			return "", f.spawnErr
+		}
 		return "", fmt.Errorf("injected spawn failure")
 	}
 	return fmt.Sprintf("fake-%d-%s", f.nextID, spec.Name), nil
@@ -1197,5 +1201,29 @@ func TestAgentJobReconcilerNamesRepeatedRolesUniquely(t *testing.T) {
 	want := []string{"spawn-job-worker-0", "spawn-job-lead", "spawn-job-worker-1", "spawn-job-worker-2"}
 	if got := specNames(specs); !slices.Equal(got, want) {
 		t.Fatalf("names = %v, want %v", got, want)
+	}
+}
+
+func TestAgentJobReconcilerRequeuesWhileAgentNotReady(t *testing.T) {
+	tenant, job, scheme := pendingFixture("spawn-ns")
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant, job).
+		WithStatusSubresource(&v1alpha1.AgentJob{}).Build()
+	adapter := newFakeAdapter()
+	adapter.failSpawn = 2
+	adapter.spawnErr = fmt.Errorf("staging: %w", agent.ErrNotReady)
+	r := &reconcilers.AgentJobReconciler{Client: fakeClient, Scheme: scheme, Adapter: adapter}
+	ctx := context.Background()
+	key := types.NamespacedName{Name: "spawn-job", Namespace: "spawn-ns"}
+
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	if err != nil || result.RequeueAfter != 5*time.Second {
+		t.Fatalf("expected a requeue without an error, got %v, %v", result, err)
+	}
+	got := &v1alpha1.AgentJob{}
+	if err := fakeClient.Get(ctx, key, got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Status.AgentIDs) != 1 || got.Status.Phase != "Pending" {
+		t.Fatalf("expected the spawned agent tracked on a Pending job, got %q %v", got.Status.Phase, got.Status.AgentIDs)
 	}
 }

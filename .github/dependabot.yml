@@ -8,6 +8,9 @@ updates:
       day: monday
       time: "03:00"
     open-pull-requests-limit: 5
+    # Pinned twice in e2e-tests.yml; update both by hand.
+    ignore:
+      - dependency-name: "cloudfoundry/k8s-deployment*"
     labels:
       - dependencies
       - github-actions

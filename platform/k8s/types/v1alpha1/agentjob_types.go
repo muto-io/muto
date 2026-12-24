@@ -49,8 +49,8 @@ type AgentRoleSpec struct {
 	// Role is the functional name of this agent (e.g. "coordinator", "worker").
 	// Used to label pods and derive runner app names on CF.
 	Role string `json:"role"`
-	// Image is the container image to run when deploying on Kubernetes.
-	// Required when MUTO_PLATFORM=k8s.
+	// Image is the agent's container image. Required when MUTO_PLATFORM=k8s.
+	// On CF, a staged app muto-<tenant>-<role> takes precedence over it.
 	Image string `json:"image,omitempty"`
 	// Command is the task command to run on the CF runner app.
 	// Required when MUTO_PLATFORM=cf.

@@ -123,6 +123,10 @@ func (r *AgentJobReconciler) reconcilePending(ctx context.Context, job *v1alpha1
 			if !ok {
 				var err error
 				id, err = r.Adapter.SpawnAgent(ctx, r.buildAgentSpec(job, roleSpec, tenant, roleTotals[roleSpec.Role], index))
+				if goerrors.Is(err, agent.ErrNotReady) {
+					// Requeue rather than block; the job stays Pending.
+					return ctrl.Result{RequeueAfter: 5 * time.Second}, r.trackAgents(ctx, job, spent, spentKeys)
+				}
 				if err != nil {
 					return ctrl.Result{}, goerrors.Join(fmt.Errorf("spawn agent: %w", err), r.trackAgents(ctx, job, spent, spentKeys))
 				}

@@ -59,16 +59,10 @@ Runs end-to-end tests against live platforms.
 - Timeout: 15 minutes
 
 **CloudFoundry E2E Job:**
-- Connects to CF platform (mocked in CI)
-- Deploys Muto application
-- Runs integration tests
+- Deploys [CF on kind](https://github.com/cloudfoundry/k8s-deployment) in the job
+- Runs the CF integration tests against it
 - Collects test results
-- Timeout: 15 minutes
-
-**Performance Analysis:**
-- Average runtime: ~4 minutes (both jobs parallel)
-- Expected P95: 4:30 minutes
-- Flakiness: Investigated and documented
+- Timeout: 45 minutes
 
 ### Documentation Build Workflow (`.github/workflows/pages.yml`)
 
@@ -281,9 +275,6 @@ CI workflows use these secrets (configured in GitHub):
 |--------|---------|
 | `REGISTRY_USERNAME` | Container registry username |
 | `REGISTRY_PASSWORD` | Container registry password |
-| `CF_API_URL` | CloudFoundry API endpoint (E2E) |
-| `CF_USERNAME` | CloudFoundry username (E2E) |
-| `CF_PASSWORD` | CloudFoundry password (E2E) |
 | `SLACK_WEBHOOK` | Slack notification webhook |
 
 ## Troubleshooting

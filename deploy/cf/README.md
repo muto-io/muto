@@ -54,6 +54,21 @@ cf logs muto-operator --recent
 | `CF_ISOLATION_TIER` | `dedicated` (org per tenant) or `shared` (space per tenant) | `dedicated` |
 | `CF_SHARED_ORG` | Org name when `CF_ISOLATION_TIER=shared` | - |
 
+## Agent runner apps
+
+Muto runs each agent as a CF task on a runner app.
+
+- **Your own runner app**: if a staged app named `muto-<tenant>-<role>` exists,
+  Muto runs `command` in it and ignores the role's `image`. Push it with, for
+  example, `cf push muto-<tenant>-<role> --task` (CF CLI v8).
+- **Otherwise, with `image`**: Muto pushes the image as a Docker app named
+  `muto-<tenant>-<role>-<hash>`, stages it, and runs `command` in it. This needs
+  `cf enable-feature-flag diego_docker`. The AgentJob stays `Pending` while CF
+  stages the image. Muto does not delete these apps, so remove ones you no
+  longer use, for example after changing image tags.
+
+The tenant's org and space must already exist.
+
 ## Updating
 
 ```bash

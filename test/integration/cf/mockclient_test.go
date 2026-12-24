@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 
+	cfclient "github.com/cloudfoundry/go-cfclient/v3/client"
 	"github.com/cloudfoundry/go-cfclient/v3/resource"
 	"github.com/muto-io/muto/platform/cf"
 )
@@ -180,7 +181,7 @@ func (c *MockCFClient) GetAppByName(ctx context.Context, name, spaceGUID string)
 	}
 
 	if len(result.Resources) == 0 {
-		return nil, fmt.Errorf("app %q not found in space %q", name, spaceGUID)
+		return nil, fmt.Errorf("app %q not found in space %q: %w", name, spaceGUID, cfclient.ErrNoResultsReturned)
 	}
 
 	return result.Resources[0], nil
@@ -188,6 +189,10 @@ func (c *MockCFClient) GetAppByName(ctx context.Context, name, spaceGUID string)
 
 // PushApp creates an application in CF from the supplied request.
 func (c *MockCFClient) PushApp(ctx context.Context, req cf.PushRequest) (*resource.App, error) {
+	if app, err := c.GetAppByName(ctx, req.Name, req.SpaceGUID); err == nil {
+		return app, nil
+	}
+
 	body := map[string]interface{}{
 		"name": req.Name,
 		"relationships": map[string]interface{}{
@@ -264,10 +269,13 @@ func (c *MockCFClient) RunTask(ctx context.Context, appGUID string, req cf.TaskR
 	return &task, nil
 }
 
-// FindTaskByName returns the app's first task with the given name, or nil.
-func (c *MockCFClient) FindTaskByName(ctx context.Context, appGUID, name string) (*resource.Task, error) {
-	listURL := c.baseURL + "/v3/apps/" + appGUID + "/tasks?names=" + url.QueryEscape(name)
-	req, err := http.NewRequestWithContext(ctx, "GET", listURL, nil)
+// HasDroplet reports false: the mock server does not model droplets.
+func (c *MockCFClient) HasDroplet(context.Context, string) (bool, error) { return false, nil }
+
+// FindTaskByName returns the space's first task with the given name, or nil.
+func (c *MockCFClient) FindTaskByName(ctx context.Context, spaceGUID, name string) (*resource.Task, error) {
+	q := url.Values{"names": {name}, "space_guids": {spaceGUID}}
+	req, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/v3/tasks?"+q.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}

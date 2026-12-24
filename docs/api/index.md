@@ -331,9 +331,7 @@ The CRD API is in alpha and may change. Stable APIs (Message, Webhook, MCP) main
 
 | Resource | Limit | Notes |
 |----------|-------|-------|
-| Jobs per tenant | 1,000 | Configurable via MUTO_MAX_JOBS_PER_TENANT |
 | Message rate | Unlimited | Limited by message bus capacity |
-| Webhook retries | 5 | Configurable via MUTO_WEBHOOK_MAX_RETRIES |
 | MCP tool calls | Unlimited | Limited by MCP server resources |
 
 ---

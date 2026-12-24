@@ -370,9 +370,9 @@ For development/testing:
 ```bash
 # Run agent locally with environment config
 export MUTO_JOB_ID=test-job
-export MUTO_AGENT_ROLE=processor
-export MUTO_MESSAGE_BUS_URL=nats://localhost:4222
-docker run -e MUTO_JOB_ID -e MUTO_AGENT_ROLE -e MUTO_MESSAGE_BUS_URL \
+export MUTO_ROLE=processor
+export MUTO_MESSAGEBUS_TOPIC=tenant.dev.test-job
+docker run -e MUTO_JOB_ID -e MUTO_ROLE -e MUTO_MESSAGEBUS_TOPIC \
   acme/processor:v1
 ```
 

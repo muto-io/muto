@@ -133,10 +133,8 @@ tasks:
   - name: extractor
     image: acme/extractor:v1
     env:
-      MUTO_JOB_ID: "data-pipeline"
-      MUTO_AGENT_ROLE: "extract"
-      MUTO_TENANT_ID: "acme-corp"
-      MUTO_MESSAGE_BUS_URL: "nats://nats:4222"
+      MUTO_ROLE: "extract"       # set by Muto
+      MUTO_TENANT: "acme-corp"   # set by Muto
       PIPELINE_SOURCE: "s3://bucket/input"
 ```
 

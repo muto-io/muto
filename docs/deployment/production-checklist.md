@@ -235,12 +235,7 @@ Complete this checklist before deploying Muto to production.
 ### Kubernetes
 
 - [ ] Operator deployed as StatefulSet or Deployment
-  - [ ] Replicas: __ (minimum 3)
-- [ ] Pod Disruption Budgets configured
-  - [ ] Operator: minAvailable=__
-- [ ] Node affinity configured
-  - [ ] Spread across availability zones
-  - [ ] Anti-affinity rules for operator pods
+  - [ ] Replicas: 1 (the operator has no leader election; never run more)
 - [ ] Pod priority classes defined
   - [ ] Muto critical pods: __ class
 - [ ] Readiness probes configured
@@ -248,7 +243,7 @@ Complete this checklist before deploying Muto to production.
 
 ### CloudFoundry
 
-- [ ] Application instances: __ (minimum 2)
+- [ ] Application instances: 1 (no leader election)
 - [ ] Health check configured
   - [ ] Type: __ (http, process)
   - [ ] Endpoint: __
@@ -300,9 +295,6 @@ Complete this checklist before deploying Muto to production.
 
 ### Operator Performance
 
-- [ ] Reconciler workers tuned: __
-- [ ] Max concurrent reconciles: __
-- [ ] Sync period optimized: __
 - [ ] Memory limits appropriate
 - [ ] CPU limits not causing throttling
 

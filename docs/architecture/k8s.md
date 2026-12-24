@@ -19,11 +19,6 @@ Muto runs as a set of Kubernetes deployments in the `muto-system` namespace:
 │           ├─ Reconcilers                                │
 │           ├─ Event Watcher                              │
 │           └─ Platform Adapter (Kubernetes)              │
-│                                                         │
-│  ┌──────────────────┐      ┌───────────────────────┐  │
-│  │ muto-webhooks    │◄─────┤ ValidatingWebhook     │  │
-│  │ (pod)            │      │ Configuration         │  │
-│  └──────────────────┘      └───────────────────────┘  │
 └─────────────────────────────────────────────────────────┘
 
              │

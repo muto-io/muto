@@ -122,12 +122,6 @@ kubectl logs -n muto-system deployment/muto-operator -f
 ```bash
 # Check scheduler logs
 kubectl logs -n muto-system deployment/muto-operator | grep -i scheduler
-
-# Verify scheduler configuration
-kubectl get configmap muto-config -n muto-system -o yaml | grep -A 20 scheduler
-
-# Check if scheduler worker count is > 0
-kubectl env deployment/muto-operator -n muto-system | grep MUTO_SCHEDULER_WORKERS
 ```
 
 **Case 3: Message Bus Not Connected**
@@ -519,14 +513,12 @@ kubectl logs -n muto-system deployment/muto-operator | grep -i "duration" | sort
 ```
 
 **Solutions:**
-```bash
-# Increase reconciliation interval
-kubectl set env deployment/muto-operator -n muto-system \
-  MUTO_RECONCILER_POLL_INTERVAL_SECONDS=5
 
-# Reduce worker count
-kubectl set env deployment/muto-operator -n muto-system \
-  MUTO_SCHEDULER_WORKERS=2
+Reconcile intervals and concurrency are fixed. If the operator is throttled, raise its CPU limit:
+
+```bash
+kubectl edit deployment -n muto-system muto-operator
+# Modify spec.template.spec.containers[0].resources.limits.cpu
 ```
 
 ### High Memory Usage
@@ -535,10 +527,6 @@ kubectl set env deployment/muto-operator -n muto-system \
 ```bash
 # Check memory usage
 kubectl top pods -n muto-system
-
-# Enable memory profiling
-kubectl set env deployment/muto-operator -n muto-system \
-  MUTO_PROFILE_MEMORY=true
 ```
 
 **Solutions:**
@@ -546,11 +534,9 @@ kubectl set env deployment/muto-operator -n muto-system \
 # Increase memory limits
 kubectl edit deployment -n muto-system muto-operator
 # Modify spec.template.spec.containers[0].resources.limits.memory
-
-# Reduce job history retention
-kubectl set env deployment/muto-operator -n muto-system \
-  MUTO_COMPLETED_JOB_TTL_SECONDS=3600
 ```
+
+To remove finished jobs sooner, set `spec.ttlAfterCompletion` (seconds) on your `AgentJob`s.
 
 ## Recovery Procedures
 

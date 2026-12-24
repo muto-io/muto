@@ -100,35 +100,7 @@ Check release notes before upgrading major/minor versions.
 
 ### Can I run multiple Muto instances?
 
-Yes. This is a recommended HA configuration:
-
-```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: muto-operator
-spec:
-  replicas: 3  # High availability
-  template:
-    spec:
-      affinity:
-        podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-          - weight: 100
-            podAffinityTerm:
-              labelSelector:
-                matchExpressions:
-                - key: app
-                  operator: In
-                  values:
-                  - muto-operator
-              topologyKey: kubernetes.io/hostname
-```
-
-Multiple instances:
-- Share the same etcd and message bus
-- Distribute reconciliation workload
-- Provide automatic failover
+Not as replicas of one operator: it has no leader election, so each replica would reconcile the same resources at the same time. Run a single replica; Kubernetes restarts it if it fails.
 
 ---
 
@@ -221,23 +193,16 @@ See: [Monitoring and Observability](./monitoring-observability.md)
 
 ### How do I scale for high throughput?
 
-1. **Increase operator replicas**: Distribute reconciliation load
-   ```bash
-   kubectl scale deployment muto-operator -n muto-system --replicas=5
-   ```
+1. **Raise operator resources**: Increase its CPU and memory requests and limits
 
-2. **Tune reconciler workers**: Set to 2-4x operator count
-   ```bash
-   kubectl set env deployment/muto-operator \
-     MUTO_RECONCILER_WORKERS=8
-   ```
-
-3. **Scale message bus**: Add brokers for Kafka
+2. **Scale message bus**: Add brokers for Kafka
    ```bash
    kubectl scale statefulset kafka --replicas=5 -n kafka
    ```
 
-4. **Increase cluster capacity**: Add nodes
+3. **Increase cluster capacity**: Add nodes
+
+The operator itself runs as a single replica: it has no leader election, and its reconcile concurrency is fixed.
 
 See: [Performance Tuning](./performance-tuning.md)
 
@@ -351,13 +316,7 @@ See: [Troubleshooting Guide](./troubleshooting.md)
 
 ### How many jobs per second can Muto handle?
 
-Depends on your configuration:
-
-| Config | Throughput | Latency (P95) |
-|--------|-----------|--------------|
-| 1 replica, 2 workers | 10 jobs/sec | 5s |
-| 3 replicas, 6 workers | 30 jobs/sec | 2s |
-| 5 replicas, 10 workers | 50+ jobs/sec | 1s |
+There are no published benchmarks, and reconcile concurrency is fixed. Load test with your own workload; see [Load Testing](./performance-tuning.md#load-testing).
 
 Limits come from:
 - Operator CPU/memory
@@ -365,30 +324,14 @@ Limits come from:
 - etcd write rate
 - Message bus capacity
 
-Test with your workload. See: [Performance Tuning](./performance-tuning.md)
-
 ### What if the operator is using too much CPU?
 
-Options to reduce CPU:
+Reconcile intervals and concurrency are fixed, so there is no setting that lowers CPU usage. If the operator is throttled, raise its CPU limit:
 
-1. **Increase reconciliation interval** (slower detection)
-   ```bash
-   kubectl set env deployment/muto-operator \
-     MUTO_RECONCILER_POLL_INTERVAL_SECONDS=5
-   ```
-
-2. **Reduce workers** (fewer concurrent reconciliations)
-   ```bash
-   kubectl set env deployment/muto-operator \
-     MUTO_RECONCILER_WORKERS=2
-   ```
-
-3. **Scale to more replicas** (distribute load)
-   ```bash
-   kubectl scale deployment muto-operator --replicas=5
-   ```
-
-Trade-off is longer job scheduling latency.
+```bash
+kubectl edit deployment muto-operator -n muto-system
+# Change spec.template.spec.containers[0].resources.limits.cpu
+```
 
 See: [Performance Tuning](./performance-tuning.md)
 

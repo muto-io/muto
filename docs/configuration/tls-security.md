@@ -4,7 +4,7 @@ What Muto actually does for transport security and access control today, and wha
 
 ## Overview
 
-Muto has no TLS or mTLS layer of its own, no admission webhooks, and no cert-manager integration - none of `MUTO_TLS_*`, `MUTO_MTLS_*`, `MUTO_RBAC_ENABLED`, or `MUTO_WEBHOOK_PORT` are read anywhere in the code, and the Helm chart (`deploy/helm/muto/`) ships no webhook service, no TLS secret mount, and no `Certificate`/`Issuer` resources. The security surface that does exist is narrower:
+Muto has no TLS or mTLS layer of its own, no admission webhooks, and no cert-manager integration - the code reads no TLS, mTLS, RBAC or webhook setting, and the Helm chart (`deploy/helm/muto/`) ships no webhook service, no TLS secret mount, and no `Certificate`/`Issuer` resources. The security surface that does exist is narrower:
 
 - **Kubernetes RBAC** - real, via static Helm-templated manifests.
 - **Metrics endpoint** - plain HTTP, no TLS, no authentication.

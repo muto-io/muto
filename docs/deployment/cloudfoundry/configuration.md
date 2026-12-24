@@ -70,7 +70,7 @@ applications:
   - name: muto-operator
     memory: 1G
     disk: 2G
-    instances: 1  # the operator has no leader election
+    instances: 1  # leader election is off here
     stack: cflinuxfs4
     buildpack: go_buildpack
     command: ./bin/muto-operator

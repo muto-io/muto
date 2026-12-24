@@ -36,6 +36,15 @@ The granted permissions (`deploy/helm/muto/templates/clusterrole.yaml`):
 | `rbac.authorization.k8s.io` | `roles`, `rolebindings` | get, list, watch, create, update, patch, delete |
 | `apps` | `statefulsets` | get, list, watch, create, update, patch, delete |
 
+For leader election, the chart also creates a `Role` and `RoleBinding` in the release namespace (`deploy/helm/muto/templates/leader-election-rbac.yaml`):
+
+| API group | Resources | Verbs |
+|---|---|---|
+| `coordination.k8s.io` | `leases` | get, create, update |
+| core (`""`) | `events` | create, patch |
+
+Without the `leases` permission the operator never becomes leader and reconciles nothing, although its health probes still pass.
+
 Set `rbac.create: false` only if you manage these bindings yourself outside the chart; the operator will fail to reconcile anything without equivalent permissions in place.
 
 ## Metrics Endpoint Exposure

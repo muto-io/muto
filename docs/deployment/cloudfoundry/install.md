@@ -272,7 +272,7 @@ cf tasks muto-operator
 
 ### Instances
 
-Run a single operator instance. The operator has no leader election, so additional instances would reconcile the same resources at the same time.
+Run a single operator instance. The CloudFoundry manifest doesn't turn on leader election, so additional instances would reconcile the same resources at the same time.
 
 ### Memory/Disk Adjustment
 

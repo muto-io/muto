@@ -100,7 +100,7 @@ Check release notes before upgrading major/minor versions.
 
 ### Can I run multiple Muto instances?
 
-Not as replicas of one operator: it has no leader election, so each replica would reconcile the same resources at the same time. Run a single replica; Kubernetes restarts it if it fails.
+Yes, as replicas of one operator on Kubernetes: set `replicaCount` in the Helm chart. Leader election lets one replica reconcile while the others stand by to take over.
 
 ---
 
@@ -202,7 +202,7 @@ See: [Monitoring and Observability](./monitoring-observability.md)
 
 3. **Increase cluster capacity**: Add nodes
 
-The operator itself runs as a single replica: it has no leader election, and its reconcile concurrency is fixed.
+More operator replicas don't add throughput: only the leader reconciles, and its reconcile concurrency is fixed.
 
 See: [Performance Tuning](./performance-tuning.md)
 

@@ -161,7 +161,7 @@ spec:
 
 ### Operator Replicas
 
-Run a single operator replica (`replicaCount: 1`, the chart default). The operator has no leader election, so additional replicas would reconcile the same resources at the same time.
+Extra operator replicas (`replicaCount`, default `1`) are for availability, not throughput: the leader does all reconciling and the others stand by.
 
 ### Node Scaling
 

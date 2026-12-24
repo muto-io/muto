@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/muto-io/muto/core/env"
@@ -37,7 +38,10 @@ func init() {
 // metricsAddr and the /healthz and /readyz probes on probeAddr.
 // controller-runtime only mounts the probe endpoints once a check is
 // registered, so both checks must be added here.
-func newManager(cfg *rest.Config, metricsAddr, probeAddr string) (ctrl.Manager, error) {
+//
+// With leaderElect, only the Lease holder reconciles. An empty leaseNamespace
+// means the Pod's own.
+func newManager(cfg *rest.Config, metricsAddr, probeAddr string, leaderElect bool, leaseNamespace string) (ctrl.Manager, error) {
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: scheme,
 		Metrics: metricsserver.Options{
@@ -46,6 +50,11 @@ func newManager(cfg *rest.Config, metricsAddr, probeAddr string) (ctrl.Manager, 
 			BindAddress: metricsAddr,
 		},
 		HealthProbeBindAddress: probeAddr,
+		LeaderElection:         leaderElect,
+		LeaderElectionID:       "muto-operator.muto.io",
+		// Fast failover; safe as the process exits when the manager stops.
+		LeaderElectionReleaseOnCancel: true,
+		LeaderElectionNamespace:       leaseNamespace,
 	})
 	if err != nil {
 		return nil, err
@@ -96,13 +105,19 @@ func run() int {
 	metricsAddr := env.OrDefault("MUTO_METRICS_BIND_ADDRESS", ":8080")
 	probeAddr := env.OrDefault("MUTO_HEALTH_PROBE_BIND_ADDRESS", ":8081")
 
+	leaderElect, err := strconv.ParseBool(env.OrDefault("MUTO_LEADER_ELECT", "false"))
+	if err != nil {
+		log.Error(err, "MUTO_LEADER_ELECT must be true or false")
+		return 1
+	}
+
 	cfg, err := ctrl.GetConfig()
 	if err != nil {
 		log.Error(err, "unable to load kubeconfig")
 		return 1
 	}
 
-	mgr, err := newManager(cfg, metricsAddr, probeAddr)
+	mgr, err := newManager(cfg, metricsAddr, probeAddr, leaderElect, os.Getenv("MUTO_LEADER_ELECTION_NAMESPACE"))
 	if err != nil {
 		log.Error(err, "unable to start manager")
 		return 1

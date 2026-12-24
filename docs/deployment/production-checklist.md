@@ -235,7 +235,7 @@ Complete this checklist before deploying Muto to production.
 ### Kubernetes
 
 - [ ] Operator deployed as StatefulSet or Deployment
-  - [ ] Replicas: 1 (the operator has no leader election; never run more)
+  - [ ] Replicas: __ (2 or more for failover; only the leader reconciles)
 - [ ] Pod priority classes defined
   - [ ] Muto critical pods: __ class
 - [ ] Readiness probes configured
@@ -243,7 +243,7 @@ Complete this checklist before deploying Muto to production.
 
 ### CloudFoundry
 
-- [ ] Application instances: 1 (no leader election)
+- [ ] Application instances: 1 (leader election is off on CloudFoundry)
 - [ ] Health check configured
   - [ ] Type: __ (http, process)
   - [ ] Endpoint: __

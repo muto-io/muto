@@ -28,6 +28,11 @@ updates:
       day: monday
       time: "04:00"
     open-pull-requests-limit: 10
+    ignore:
+      # main tracks an unreleased controller-runtime commit built for k8s 0.38.
+      # The 0.25.x releases sort higher but target k8s 0.37 and do not compile.
+      - dependency-name: "sigs.k8s.io/controller-runtime"
+        versions: ["0.25.x"]
     labels:
       - dependencies
       - go

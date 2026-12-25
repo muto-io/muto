@@ -11,7 +11,9 @@ applications:
     command: ./muto-operator
     env:
       MUTO_PLATFORM: cf
+      # Written by .profile
+      KUBECONFIG: /home/vcap/app/kubeconfig
       CF_ISOLATION_TIER: dedicated
       CF_SHARED_ORG: ""
       # Sensitive vars - set via 'cf set-env', never commit here:
-      # CF_API_URL, CF_USERNAME, CF_PASSWORD
+      # CF_API_URL, CF_USERNAME, CF_PASSWORD, KUBECONFIG_B64

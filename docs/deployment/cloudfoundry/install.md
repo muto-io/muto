@@ -9,11 +9,12 @@ Deploy Muto to a CloudFoundry environment.
 - **CF CLI:** Version 7+ or later
 - **CloudFoundry instance:** Version v5.0 or later
 - **Admin access:** Ability to create organizations and spaces
-- **Buildpacks:** Go buildpack available in system buildpacks
+- **Buildpacks:** Binary buildpack available in system buildpacks
 - **Service broker:** Optional (for advanced integration)
 
 ### Required Tools
 
+- **Kubernetes:** A cluster for Muto's Tenants and AgentJobs, plus `kubectl` and `helm`
 - **cf CLI:** Download from [CloudFoundry CLI](https://github.com/cloudfoundry/cli/wiki/V7-cli-installer-downloads)
 - **Go:** Version 1.26+ (for local development/testing)- **jq:** JSON query tool (optional, for script automation)
 
@@ -85,54 +86,20 @@ cd muto
 Build the operators and applications:
 
 ```bash
-make build
+GOOS=linux GOARCH=amd64 make build
 ```
 
 This creates:
 - `bin/muto-operator` - CloudFoundry-compatible operator
 - `bin/muto-mcp` - MCP server for Claude integration
 
-### Create Manifest
+### Cluster Access and Manifest
 
-Create a `manifest.yml` for CloudFoundry deployment:
-
-```yaml
----
-version: 1
-applications:
-  - name: muto-operator
-    memory: 512M
-    disk: 1G
-    instances: 1
-    buildpack: go_buildpack
-    command: ./bin/muto-operator
-    env:
-      MUTO_PLATFORM: cf
-      MUTO_ORG: muto-platform
-      MUTO_MESSAGEBUS_TYPE: nats
-    services:
-      - muto-nats
-      - muto-credentials
-```
-
-### Alternative: Push via Buildpack
-
-Let CloudFoundry build from source:
-
-```yaml
----
-version: 1
-applications:
-  - name: muto-operator
-    memory: 512M
-    disk: 1G
-    instances: 1
-    buildpack: go_buildpack
-    stack: cflinuxfs4
-    env:
-      BP_GO_BUILD_FLAGS: "-ldflags '-s -w'"
-      MUTO_PLATFORM: cf
-```
+Tenants and AgentJobs are Kubernetes objects, so the operator needs a cluster on
+CloudFoundry too. Follow
+[Cluster access](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md#cluster-access)
+to create the `muto-kubeconfig` file used in Step 4. The operator is pushed with
+`deploy/cf/manifest.yml`.
 
 ## Step 3: Set Up Services
 
@@ -186,7 +153,14 @@ Deploy to CloudFoundry:
 
 ```bash
 cf target -o muto-platform -s muto-system
-cf push -f manifest.yml
+cp deploy/cf/.profile bin/
+cf push -f deploy/cf/manifest.yml -p bin/ --no-start
+cf set-env muto-operator KUBECONFIG_B64 "$(base64 < muto-kubeconfig | tr -d '\n')"
+cf set-env muto-operator CF_API_URL https://api.cf.example.com
+cf set-env muto-operator CF_USERNAME admin
+cf set-env muto-operator CF_PASSWORD your-password
+cf start muto-operator
+rm muto-kubeconfig
 ```
 
 Monitor deployment:
@@ -349,19 +323,20 @@ cf app muto-operator
 
 ### Memory/Disk Adjustment
 
-Update manifest and redeploy:
+Update `deploy/cf/manifest.yml` and redeploy:
 
 ```yaml
 applications:
   - name: muto-operator
     memory: 1G
-    disk: 2G
+    disk_quota: 2G
 ```
 
 Apply:
 
 ```bash
-cf push -f manifest.yml
+cp deploy/cf/.profile bin/
+cf push -f deploy/cf/manifest.yml -p bin/
 ```
 
 ### Autoscaling (App Autoscaler)

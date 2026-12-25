@@ -139,7 +139,7 @@ helm rollback muto-operator -n muto-system   # revert to the previous release
 helm uninstall muto-operator -n muto-system  # keeps the CRDs, see above
 ```
 
-Because the chart has no `PodDisruptionBudget` and `replicaCount` defaults to `1`, there's no built-in zero-downtime rollout story beyond whatever `kubectl rollout` gives you for a single-replica `Deployment`.
+Because the chart has no `PodDisruptionBudget` and `replicaCount` defaults to `1`, a single replica has no standby. With more replicas, one leads and the others wait to take over.
 
 ## Known Limitations
 

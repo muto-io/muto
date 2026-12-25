@@ -124,7 +124,6 @@ Kubernetes Cluster
 │
 └─ Namespace: muto-system
    ├─ Controller: muto-operator
-   ├─ Service: muto-webhook
    └─ ConfigMap: muto-config
 ```
 

@@ -75,6 +75,28 @@ Bind address for the `/healthz` and `/readyz` probes.
 export MUTO_HEALTH_PROBE_BIND_ADDRESS=:9091
 ```
 
+### MUTO_LEADER_ELECT
+
+**Type:** `bool`
+**Default:** `false` (the Helm chart sets `true`)
+
+Elect a leader among operator replicas with the `muto-operator.muto.io` `Lease`. Only the leader reconciles. The operator's service account needs `get`, `create` and `update` on `leases`, and `create` and `patch` on `events`, in the lease's namespace.
+
+```bash
+export MUTO_LEADER_ELECT=true
+```
+
+### MUTO_LEADER_ELECTION_NAMESPACE
+
+**Type:** `string`
+**Default:** the operator pod's namespace
+
+Namespace of the leader election `Lease`. Required when leader election is on and the operator runs outside a cluster.
+
+```bash
+export MUTO_LEADER_ELECTION_NAMESPACE=muto-system
+```
+
 ### MUTO_A2A_GATEWAY_IMAGE
 
 **Type:** `string`

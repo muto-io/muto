@@ -9,87 +9,28 @@ CloudFoundry environment variables are set in the manifest or via `cf set-env`.
 ### Core Configuration
 
 ```bash
-# Operator settings
+# Platform
 cf set-env muto-operator MUTO_PLATFORM cf
-cf set-env muto-operator MUTO_API_PORT 8080
 
-# Organization and space
-cf set-env muto-operator CF_ORG muto-platform
-cf set-env muto-operator CF_SPACE muto-system
+# CF API endpoint and credentials
 cf set-env muto-operator CF_API_URL https://api.cf.example.com
+cf set-env muto-operator CF_USERNAME muto-service
+cf set-env muto-operator CF_PASSWORD '<password>'
 
-# Credentials
-cf set-env muto-operator CF_USERNAME admin
-cf set-env muto-operator CF_PASSWORD $(cf credentials)
+# Tenant isolation
+cf set-env muto-operator CF_ISOLATION_TIER shared
+cf set-env muto-operator CF_SHARED_ORG muto-platform
 ```
 
-### Message Bus Configuration
+A `cf push` overwrites values set with `cf set-env` for any variable the manifest also lists, so change those in the manifest.
 
-#### NATS Configuration
+See [Environment Variables](../../configuration/environment-variables.md) for the full list. The operator reads no message bus, reconciler or resource settings.
 
-```bash
-# NATS server URL
-cf set-env muto-operator NATS_URL nats://nats.cf.example.com:4222
-
-# NATS authentication
-cf set-env muto-operator NATS_USERNAME nats-user
-cf set-env muto-operator NATS_PASSWORD nats-password
-
-# NATS connection settings
-cf set-env muto-operator NATS_MAX_RECONNECT 10
-cf set-env muto-operator NATS_RECONNECT_WAIT 1s
-cf set-env muto-operator NATS_PING_INTERVAL 30s
-```
-
-#### Kafka Configuration
-
-```bash
-# Kafka brokers (comma-separated)
-cf set-env muto-operator KAFKA_BROKERS kafka-0:9092,kafka-1:9092,kafka-2:9092
-
-# Kafka authentication
-cf set-env muto-operator KAFKA_AUTH_TYPE PLAIN
-cf set-env muto-operator KAFKA_USERNAME kafka-user
-cf set-env muto-operator KAFKA_PASSWORD kafka-password
-
-# Kafka connection settings
-cf set-env muto-operator KAFKA_COMPRESSION snappy
-cf set-env muto-operator KAFKA_PARTITION_COUNT 3
-cf set-env muto-operator KAFKA_REPLICATION_FACTOR 3
-```
-
-### Reconciler Configuration
-
-```bash
-# Worker thread configuration
-cf set-env muto-operator RECONCILER_WORKERS 4
-cf set-env muto-operator RECONCILER_MAX_CONCURRENT 20
-cf set-env muto-operator RECONCILER_SYNC_PERIOD 10m
-
-# Retry configuration
-cf set-env muto-operator RECONCILER_RETRY_INITIAL_BACKOFF 100ms
-cf set-env muto-operator RECONCILER_RETRY_MAX_BACKOFF 1000ms
-cf set-env muto-operator RECONCILER_RETRY_MAX_RETRIES 15
-```
+With `shared`, each tenant needs a space named after it in `CF_SHARED_ORG`. With `dedicated`, each tenant needs an org named after it that contains a `muto-agents` space.
 
 ### Logging Configuration
 
 Logging is configurable. The operator writes structured JSON lines to stderr by default. Set `MUTO_LOG_FORMAT` (`json`, default, or `console`) and `MUTO_LOG_LEVEL` (`debug`/`info`/`warn`/`error`, default `info`).
-
-### Resource Management
-
-```bash
-# Agent resource limits
-cf set-env muto-operator AGENT_DEFAULT_CPU 500m
-cf set-env muto-operator AGENT_DEFAULT_MEMORY 256Mi
-cf set-env muto-operator AGENT_MAX_CPU 2000m
-cf set-env muto-operator AGENT_MAX_MEMORY 4Gi
-
-# Task lifecycle
-cf set-env muto-operator TASK_TIMEOUT 1h
-cf set-env muto-operator TASK_DEFAULT_TIMEOUT 30m
-cf set-env muto-operator TASK_GRACE_PERIOD 5m
-```
 
 ## Manifest Configuration
 
@@ -119,6 +60,8 @@ applications:
       MUTO_PLATFORM: cf
       KUBECONFIG: /home/vcap/app/kubeconfig
       CF_API_URL: https://api.cf.example.com
+      CF_ISOLATION_TIER: shared
+      CF_SHARED_ORG: muto-platform
 ```
 
 ### Production Manifest
@@ -130,7 +73,7 @@ applications:
   - name: muto-operator
     memory: 1G
     disk: 2G
-    instances: 1  # the operator has no leader election
+    instances: 1  # leader election is off here
     stack: cflinuxfs4
     buildpack: binary_buildpack
     command: ./muto-operator
@@ -143,16 +86,11 @@ applications:
       
       KUBECONFIG: /home/vcap/app/kubeconfig
       CF_API_URL: https://api.cf.example.com
-      CF_SKIP_SSL_VALIDATION: false
+      CF_ISOLATION_TIER: shared
+      CF_SHARED_ORG: muto-platform
       
-      NATS_URL: nats://nats.cf.example.com:4222
-      
-      RECONCILER_WORKERS: 8
-      RECONCILER_MAX_CONCURRENT: 40
-      RECONCILER_SYNC_PERIOD: 5m
-      
-      LOG_FORMAT: json
-      LOG_LEVEL: info
+      MUTO_LOG_FORMAT: json
+      MUTO_LOG_LEVEL: info
     
     metadata:
       labels:
@@ -405,16 +343,6 @@ cf create-user-provided-service logs-drain \
   -l syslog://logs.example.com:514
 
 cf bind-service muto-operator logs-drain
-cf restage muto-operator
-```
-
-### Application Performance Monitoring
-
-Integration example with third-party APM:
-
-```bash
-cf set-env muto-operator APM_ENABLED true
-cf set-env muto-operator APM_AGENT_PYTHON_VERSION 4.26.1
 cf restage muto-operator
 ```
 

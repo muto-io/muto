@@ -4,7 +4,7 @@ What Muto actually does for transport security and access control today, and wha
 
 ## Overview
 
-Muto has no TLS or mTLS layer of its own, no admission webhooks, and no cert-manager integration - none of `MUTO_TLS_*`, `MUTO_MTLS_*`, `MUTO_RBAC_ENABLED`, or `MUTO_WEBHOOK_PORT` are read anywhere in the code, and the Helm chart (`deploy/helm/muto/`) ships no webhook service, no TLS secret mount, and no `Certificate`/`Issuer` resources. The security surface that does exist is narrower:
+Muto has no TLS or mTLS layer of its own, no admission webhooks, and no cert-manager integration - the code reads no TLS, mTLS, RBAC or webhook setting, and the Helm chart (`deploy/helm/muto/`) ships no webhook service, no TLS secret mount, and no `Certificate`/`Issuer` resources. The security surface that does exist is narrower:
 
 - **Kubernetes RBAC** - real, via static Helm-templated manifests.
 - **Metrics endpoint** - plain HTTP, no TLS, no authentication.
@@ -35,6 +35,15 @@ The granted permissions (`deploy/helm/muto/templates/clusterrole.yaml`):
 | `""` (core) | `serviceaccounts` | get, list, watch, create, update, patch |
 | `rbac.authorization.k8s.io` | `roles`, `rolebindings` | get, list, watch, create, update, patch, delete |
 | `apps` | `statefulsets` | get, list, watch, create, update, patch, delete |
+
+For leader election, the chart also creates a `Role` and `RoleBinding` in the release namespace (`deploy/helm/muto/templates/leader-election-rbac.yaml`):
+
+| API group | Resources | Verbs |
+|---|---|---|
+| `coordination.k8s.io` | `leases` | get, create, update |
+| core (`""`) | `events` | create, patch |
+
+Without the `leases` permission the operator never becomes leader and reconciles nothing, although its health probes still pass.
 
 Set `rbac.create: false` only if you manage these bindings yourself outside the chart; the operator will fail to reconcile anything without equivalent permissions in place.
 

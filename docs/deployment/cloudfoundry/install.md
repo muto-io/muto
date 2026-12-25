@@ -101,6 +101,14 @@ CloudFoundry too. Follow
 to create the `muto-kubeconfig` file used in Step 4. The operator is pushed with
 `deploy/cf/manifest.yml`.
 
+The manifest uses the `dedicated` isolation tier, with an org per tenant. For the
+tenant spaces created in Step 1, change these two values in it:
+
+```yaml
+      CF_ISOLATION_TIER: shared
+      CF_SHARED_ORG: muto-platform
+```
+
 ## Step 3: Set Up Services
 
 ### Create User-Provided Services
@@ -190,71 +198,15 @@ Check running logs:
 cf logs muto-operator --recent
 ```
 
-## Step 5: Deploy MCP Server (Optional)
+## Step 5: MCP Server (Optional)
 
-For Claude/LLM integration:
-
-Create `manifest-mcp.yml`:
-
-```yaml
----
-version: 1
-applications:
-  - name: muto-mcp
-    memory: 256M
-    disk: 512M
-    instances: 1
-    buildpack: go_buildpack
-    command: ./bin/muto-mcp
-    env:
-      MUTO_PLATFORM: cf
-      MCP_PORT: 3000
-```
-
-Deploy:
-
-```bash
-cf push -f manifest-mcp.yml
-```
+`muto-mcp` speaks the Model Context Protocol over stdio, so it isn't deployed to CloudFoundry. Your MCP client starts it locally, and it currently works against Kubernetes only.
 
 ## Step 6: Configure Tenants
 
-### Create Tenant Application Manifests
+There are no per-tenant worker manifests to write. The operator creates the runner apps itself and sets `MUTO_TENANT` and `MUTO_ROLE` on them.
 
-For tenant-a:
-
-```yaml
----
-version: 1
-applications:
-  - name: tenant-a-worker
-    memory: 256M
-    disk: 512M
-    instances: 1
-    buildpack: go_buildpack
-    command: ./bin/muto-agent
-    env:
-      TENANT_ID: tenant-a
-      MUTO_OPERATOR: https://muto-operator.cf.example.com
-      NATS_URL: nats://nats.example.com:4222
-      NATS_CREDS: /etc/nats-credentials
-    services:
-      - muto-nats
-```
-
-Deploy to tenant space:
-
-```bash
-cf target -o muto-platform -s tenant-a
-cf push -f manifest-tenant-a.yml
-```
-
-Verify:
-
-```bash
-cf apps
-# Should show: tenant-a-worker with status "started"
-```
+With `CF_ISOLATION_TIER: shared`, each tenant needs a space in `CF_SHARED_ORG` named after the tenant (see Step 1) before its first job runs.
 
 ## Step 7: Verify Installation
 
@@ -268,17 +220,6 @@ cf ssh muto-operator -c 'curl -s localhost:8081/healthz'
 
 cf ssh muto-operator -c 'curl -s localhost:8080/metrics | head -20'
 # Expected: Prometheus metrics output
-```
-
-### Test Tenant Connectivity
-
-SSH into tenant app and verify connectivity:
-
-```bash
-cf ssh tenant-a-worker
-# Inside container:
-env | grep NATS_URL
-telnet nats.example.com 4222
 ```
 
 ### Create Test Task
@@ -300,26 +241,13 @@ cf tasks muto-operator
 
 - [ ] `cf app muto-operator` shows status "started"
 - [ ] Health endpoint (`localhost:8081/healthz` via `cf ssh`) returns `ok`
-- [ ] Message bus connectivity verified
-- [ ] Tenant apps are running
 - [ ] Test task completes successfully
 
 ## Scaling Muto on CloudFoundry
 
-### Horizontal Scaling
+### Instances
 
-Increase instances:
-
-```bash
-cf scale muto-operator -i 3
-```
-
-Monitor:
-
-```bash
-cf app muto-operator
-# Should show instances: 3/3 running
-```
+Run a single operator instance. The CloudFoundry manifest doesn't turn on leader election, so additional instances would reconcile the same resources at the same time.
 
 ### Memory/Disk Adjustment
 
@@ -337,18 +265,6 @@ Apply:
 ```bash
 cp deploy/cf/.profile bin/
 cf push -f deploy/cf/manifest.yml -p bin/
-```
-
-### Autoscaling (App Autoscaler)
-
-If App Autoscaler is available:
-
-```bash
-cf create-autoscaling-rule muto-operator \
-  --min-instances=1 \
-  --max-instances=5 \
-  --metric=memory \
-  --threshold=80
 ```
 
 ## Monitoring and Logs
@@ -450,7 +366,6 @@ cf scale muto-operator -m 1G
 
 ```bash
 cf delete muto-operator
-cf delete muto-mcp
 ```
 
 ### Delete Services

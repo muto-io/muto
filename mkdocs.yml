@@ -60,8 +60,8 @@ nav:
       - CloudFoundry: deployment/cf.md
       - Helm Charts: deployment/helm.md
   - Configuration:
-      - Environment Variables: configuration/env-vars.md
-      - Reconcilers: configuration/reconcilers.md
+      - Environment Variables: configuration/environment-variables.md
+      - Reconcilers: configuration/reconciler-config.md
   - Operations:
       - CI/CD Health: operations/ci-health.md
       - Monitoring & Observability: operations/monitoring-observability.md

@@ -37,14 +37,6 @@ Create a dedicated namespace for Muto:
 kubectl create namespace muto-system
 ```
 
-### Label the Namespace
-
-Label the namespace for admission webhooks:
-
-```bash
-kubectl label namespace muto-system muto.io/admission=enabled
-```
-
 ### Verify Cluster Access
 
 Ensure you have cluster-admin access:
@@ -110,7 +102,6 @@ kubectl get pods -n muto-system
 # Expected output:
 # NAME                              READY   STATUS    RESTARTS   AGE
 # muto-operator-7d8f9c5d4b-abc12    1/1     Running   0          2m
-# muto-webhook-7c3e2a1b9f-def45     1/1     Running   0          2m
 ```
 
 Check CRDs are registered:
@@ -121,16 +112,7 @@ kubectl get crd | grep muto.io
 # Expected output:
 # agentjobs.muto.io                     2026-09-03T10:00:00Z
 # tenants.muto.io                       2026-09-03T10:00:00Z
-# reconcilerconfigs.muto.io             2026-09-03T10:00:00Z
-```
-
-Verify webhook is responsive:
-
-```bash
-kubectl get validatingwebhookconfiguration | grep muto
-
-# Expected output:
-# muto-operator-validation   1          2m
+# agentfleets.muto.io                   2026-09-03T10:00:00Z
 ```
 
 ## Step 4: Configure Muto
@@ -222,7 +204,6 @@ kubectl logs agentjob/test-deployment
 
 - [ ] All Muto pods are in Running state
 - [ ] CRDs are registered (`kubectl get crd | grep muto.io`)
-- [ ] Webhook is operational (`kubectl get validatingwebhookconfiguration`)
 - [ ] Tenant created successfully
 - [ ] Test job transitions through states: Pending -> Scheduled -> Running -> Completed
 - [ ] Health check returns 200 OK
@@ -293,18 +274,6 @@ kubectl api-resources | grep muto
 If missing, reinstall Helm chart or manually apply CRDs:
 ```bash
 helm get values muto -n muto-system | grep installCRDs
-```
-
-### Webhook not working
-
-Check webhook configuration:
-```bash
-kubectl get validatingwebhookconfiguration muto-operator-validation -o yaml
-```
-
-Verify webhook service is accessible:
-```bash
-kubectl get svc -n muto-system | grep webhook
 ```
 
 ### Jobs stuck in Pending

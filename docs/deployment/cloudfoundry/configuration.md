@@ -16,7 +16,7 @@ cf set-env muto-operator MUTO_API_PORT 8080
 # Organization and space
 cf set-env muto-operator CF_ORG muto-platform
 cf set-env muto-operator CF_SPACE muto-system
-cf set-env muto-operator CF_API_ENDPOINT https://api.cf.example.com
+cf set-env muto-operator CF_API_URL https://api.cf.example.com
 
 # Credentials
 cf set-env muto-operator CF_USERNAME admin
@@ -93,6 +93,11 @@ cf set-env muto-operator TASK_GRACE_PERIOD 5m
 
 ## Manifest Configuration
 
+Push with `-p bin/` after copying `deploy/cf/.profile` into `bin/`. Before starting
+the app, set `CF_USERNAME`, `CF_PASSWORD` and `KUBECONFIG_B64` with `cf set-env`, as
+[Cluster access](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md#cluster-access)
+describes.
+
 ### Basic Manifest
 
 ```yaml
@@ -104,18 +109,16 @@ applications:
     disk: 1G
     instances: 1
     stack: cflinuxfs4
-    buildpack: go_buildpack
-    command: ./bin/muto-operator
+    buildpack: binary_buildpack
+    command: ./muto-operator
+    no-route: true
     health-check-type: process
     timeout: 180
     
     env:
       MUTO_PLATFORM: cf
-      CF_API_ENDPOINT: https://api.cf.example.com
-      
-    services:
-      - muto-nats
-      - muto-postgres
+      KUBECONFIG: /home/vcap/app/kubeconfig
+      CF_API_URL: https://api.cf.example.com
 ```
 
 ### Production Manifest
@@ -127,22 +130,22 @@ applications:
   - name: muto-operator
     memory: 1G
     disk: 2G
-    instances: 3
+    instances: 1  # the operator has no leader election
     stack: cflinuxfs4
-    buildpack: go_buildpack
-    command: ./bin/muto-operator
+    buildpack: binary_buildpack
+    command: ./muto-operator
+    no-route: true
     health-check-type: process
     timeout: 180
     
     env:
       MUTO_PLATFORM: cf
       
-      CF_API_ENDPOINT: https://api.cf.example.com
+      KUBECONFIG: /home/vcap/app/kubeconfig
+      CF_API_URL: https://api.cf.example.com
       CF_SKIP_SSL_VALIDATION: false
       
       NATS_URL: nats://nats.cf.example.com:4222
-      NATS_USERNAME: {{ .nats_username }}
-      NATS_PASSWORD: {{ .nats_password }}
       
       RECONCILER_WORKERS: 8
       RECONCILER_MAX_CONCURRENT: 40
@@ -150,11 +153,6 @@ applications:
       
       LOG_FORMAT: json
       LOG_LEVEL: info
-    
-    services:
-      - muto-nats
-      - muto-postgres
-      - muto-credentials
     
     metadata:
       labels:

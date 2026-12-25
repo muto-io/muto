@@ -116,18 +116,25 @@ Muto can also run as a long-lived Cloud Foundry app. See [Cloud Foundry Deployme
 
 ### Quick start on CF
 
+The operator also needs a Kubernetes cluster on CF, because Tenants and AgentJobs
+are Kubernetes objects. First follow
+[Cluster access](deploy/cf/README.md#cluster-access) to create `muto-kubeconfig`.
+
 ```bash
 # Build Linux binary
 GOOS=linux GOARCH=amd64 make build
 
-# Push to your CF space
-cf push -f deploy/cf/manifest.yml -p bin/
+# Push without starting
+cp deploy/cf/.profile bin/
+cf push -f deploy/cf/manifest.yml -p bin/ --no-start
 
-# Set API credentials (never commit these)
+# Never commit these
+cf set-env muto-operator KUBECONFIG_B64 "$(base64 < muto-kubeconfig | tr -d '\n')"
 cf set-env muto-operator CF_API_URL https://api.cf.example.com
 cf set-env muto-operator CF_USERNAME admin
 cf set-env muto-operator CF_PASSWORD your-password
-cf restage muto-operator
+cf start muto-operator
+rm muto-kubeconfig
 ```
 
 See `deploy/cf/README.md` for full configuration reference.

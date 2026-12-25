@@ -48,8 +48,9 @@ make test-e2e
 
 ```
 test/integration/
-├── k8s/                           # Kubernetes e2e tests (13 files)
+├── k8s/                           # Kubernetes e2e tests
 │   ├── suite_test.go              # K8s cluster setup
+│   ├── helpers_test.go            # K8s test helpers
 │   ├── agentjob_lifecycle_test.go
 │   ├── a2a_gateway_test.go
 │   ├── failure_scenarios_test.go
@@ -58,13 +59,16 @@ test/integration/
 │   ├── mcp_roundtrip_test.go
 │   ├── stress_testing_test.go
 │   ├── tenant_test.go
+│   ├── tracing_test.go
 │   ├── ttl_cleanup_test.go
 │   ├── k8s_multiagent_coordination_test.go
 │   ├── k8s_advanced_failure_test.go
 │   └── k8s_stress_comprehensive_test.go
-├── cf/                            # CloudFoundry e2e tests (11 files)
+├── cf/                            # CloudFoundry e2e tests
 │   ├── suite_test.go              # CF test suite setup
-│   ├── e2e_setup_test.go          # CF cluster initialization
+│   ├── helpers_test.go            # CF test helpers: unique names
+│   ├── e2e_setup_test.go          # CF connection, and helpers for spaces, apps and tasks
+│   ├── e2e_adapter_test.go
 │   ├── e2e_job_lifecycle_test.go
 │   ├── e2e_multiagent_test.go
 │   ├── e2e_failure_scenarios_test.go
@@ -72,12 +76,11 @@ test/integration/
 │   ├── e2e_stress_test.go
 │   ├── e2e_cleanup_test.go
 │   ├── mockserver_test.go
+│   ├── mockserver_lifecycle_test.go
 │   ├── mockclient_test.go
 │   └── adapter_test.go
-├── helpers.go                     # Shared helpers for both platforms
-├── README.md                      # This file
-├── E2E_TESTS_SUMMARY.md          # (archived - content below)
-└── CONTRIBUTING.md               # (archived - content below)
+├── helpers.go                     # Only a comment; the helpers are in k8s/ and cf/
+└── README.md                      # This file
 ```
 
 ---
@@ -208,14 +211,14 @@ make test-integration-k8s
 Or with ginkgo:
 ```bash
 cd test/integration/k8s
-ginkgo -v ./...
+ginkgo -tags=integration -v ./...
 ```
 
 Run specific test suite:
 ```bash
-ginkgo -v --focus="Multi-Agent" ./test/integration/k8s
-ginkgo -v --focus="Failure" ./test/integration/k8s
-ginkgo -v --focus="Stress" ./test/integration/k8s
+ginkgo -tags=integration -v --focus="Multi-Agent" ./test/integration/k8s
+ginkgo -tags=integration -v --focus="Failure" ./test/integration/k8s
+ginkgo -tags=integration -v --focus="Stress" ./test/integration/k8s
 ```
 
 ### CloudFoundry Tests (Local)
@@ -267,8 +270,8 @@ make test-e2e
 E2E tests run automatically via `.github/workflows/e2e-tests.yml`:
 
 ### Triggers
-- **Pull Requests** - When changes affect platform, core, or test code
-- **Push to main** - On every push to main branch
+- **Pull Requests** - When changes affect `platform/`, `core/`, `test/integration/`, the workflow, the `Makefile` or the Go modules
+- **Push to main** - For changes to the same paths
 - **Weekly Schedule** - Runs every Monday at 2 AM UTC
 
 ### PR Validation
@@ -281,7 +284,7 @@ For PRs:
 
 The workflow:
 1. Checks out latest code
-2. Sets up Go 1.26 environment
+2. Sets up the Go version from `go.mod`
 3. Runs K8s e2e tests (always)
 4. Deploys CF on kind and runs the CF e2e tests against it
 5. Uploads test results as artifacts (30-day retention)
@@ -323,17 +326,30 @@ make test-unit                 # Unit tests with coverage
 
 ---
 
-## Shared Test Helpers
+## Test Helpers
 
-**File:** `helpers.go`
+Each suite has its own helpers.
 
-Common utilities for both K8s and CF tests:
+`k8s/helpers_test.go`:
 
-- `K8sTestHelper`: Generates unique namespaces and manages test counters
-- `CFTestHelper`: Generates unique spaces, apps, and tenant names
-- `WaitFor`: Generic polling function for async verification
-- `WaitForJobPhase`: K8s-specific job phase waiter
-- `WaitForTaskState`: CF-specific task state waiter
+- `K8sTestHelper`: Generates unique namespace names
+- `uniqueName`: Adds a suffix that differs for every run
+- `createForSpec`: Creates an object and deletes it when the spec ends
+- `deleteAndWait`: Deletes an object and waits until it is gone
+
+`k8s/suite_test.go`:
+
+- `waitForPhase`: Waits until a job reaches a phase
+
+`cf/helpers_test.go`:
+
+- `CFTestHelper`: Generates unique space and tenant names
+
+`cf/e2e_setup_test.go`:
+
+- `testSpace`: Returns a space in the test org, and creates it on a real CF
+- `pushApp`: Pushes an app and waits for staging
+- `WaitForTaskState`: Waits until a task reaches a state
 
 ---
 
@@ -399,7 +415,7 @@ var _ = Describe("My Feature", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "test-job", Namespace: nsName},
 				Spec: v1alpha1.AgentJobSpec{
 					TenantRef: tenant.Name,
-					Trigger:   v1alpha1.TriggerSpec{Type: "event"},
+					Trigger:   v1alpha1.TriggerSpec{Type: "manual"},
 					Agents: []v1alpha1.AgentRoleSpec{
 						{Role: "worker", Image: "busybox:latest", MaxReplicas: 1},
 					},
@@ -621,7 +637,7 @@ Describe("K8s Multi-Agent Coordination")
 docker ps | grep k3s
 
 # Increase timeout
-ginkgo -timeout 30m ./test/integration/k8s
+ginkgo -tags=integration -timeout 30m ./test/integration/k8s
 ```
 
 **Check pod status:**
@@ -671,7 +687,7 @@ docker ps | grep k3s
 make test-integration-k8s 2>&1 | tail -100
 
 # Run single test
-ginkgo -v --focus="lifecycle" ./test/integration/k8s
+ginkgo -tags=integration -v --focus="lifecycle" ./test/integration/k8s
 ```
 
 ### CF Tests Use the Mock
@@ -687,7 +703,7 @@ echo $CF_E2E_API_URL
 Tests have default timeouts. To increase:
 ```bash
 # K8s: Increase pod startup timeout
-ginkgo -timeout 30m ./test/integration/k8s
+ginkgo -tags=integration -timeout 30m ./test/integration/k8s
 
 # CF: Increase the suite timeout
 make test-integration-cf CF_TEST_TIMEOUT=30m

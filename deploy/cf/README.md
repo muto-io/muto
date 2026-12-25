@@ -148,8 +148,20 @@ The tenant's org and space must already exist.
 
 ## Updating
 
+Push with the manifest that you deployed with. `cf push` sets every variable in
+the manifest to the value there, and the `deploy/cf/manifest.yml` in the
+repository has `CF_ISOLATION_TIER: dedicated`. With another tier than before,
+Muto looks for the tenants' spaces in the wrong orgs.
+
+Variables that are only set with `cf set-env`, such as the credentials and
+`KUBECONFIG_B64`, stay as they are.
+
+If you changed `deploy/cf/manifest.yml` in your clone, copy it to a place outside
+the clone before you check out another version. Then, with the version you want
+checked out and the operator's space targeted:
+
 ```bash
 GOOS=linux GOARCH=amd64 make build
 cp deploy/cf/.profile bin/
-cf push -f deploy/cf/manifest.yml -p bin/
+cf push -f <your-manifest.yml> -p bin/
 ```

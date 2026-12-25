@@ -1,305 +1,215 @@
 # Performance Tuning and Scaling
 
-Optimize Muto for your workload: message bus, resource allocation, and scaling.
+What limits the throughput of Muto, what you can change, and how to measure it.
 
 ## Overview
 
-Muto's performance depends on several factors:
+| Factor | What it limits |
+|---|---|
+| Cluster capacity | How many agents run at the same time |
+| Image size and start-up time | How fast an agent starts to work |
+| Operator | How fast jobs are started and their end is noticed |
+| Your message bus | How fast your agents exchange messages, if they do |
 
-- **Message bus capacity** - Throughput and latency of inter-agent communication
-- **Resource allocation** - CPU, memory, and disk available to operator and agents
-- **Cluster capacity** - Number of nodes and their resources
+There are no published benchmarks. [Measure](#load-testing) with your own images and cluster.
 
-This guide covers tuning each layer.
+## How the Operator Works Through Jobs
 
-## Reconciler Tuning
+The reconcilers have nothing to tune: worker count, requeue intervals and backoff are fixed. See [Reconciler Configuration](../configuration/reconciler-config.md).
 
-The reconcilers have nothing to tune: worker count, requeue intervals, retries and backoff are fixed. See [Reconciler Configuration](../configuration/reconciler-config.md) for how they behave.
+- The operator handles one `AgentJob` at a time, and creates the agents of a job one after another. Many jobs created at once are started in turn.
+- It checks each agent of a running job every 5 seconds, with one API request per agent. The load grows with the number of agents that run at the same time, not only with the number of jobs.
+- A job's end is noticed up to 5 seconds late, or later if the operator is behind.
 
-## Message Bus Tuning
+This means for your jobs:
 
-The message bus handles inter-agent communication.
-
-### NATS Configuration
-
-For development and small deployments:
-
-```yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: nats-config
-data:
-  nats.conf: |
-    # Server settings
-    max_connections: 100000
-    max_control_line: 4096
-    max_payload: 1MB
-    
-    # Performance tuning
-    lame_duck_duration: 30s
-    ping_interval: 2m
-    ping_max_outstanding: 2
-    
-    # Clustering (optional)
-    cluster {
-      listen: 0.0.0.0:6222
-      authorization {
-        user: internal
-        password: internal
-      }
-    }
-    
-    # JetStream (persistent messaging)
-    jetstream {
-      store_dir: /data
-      max_memory_store: 1GB
-      max_file_store: 10GB
-    }
-```
-
-### Kafka Configuration
-
-For enterprise and high-throughput:
-
-```yaml
-apiVersion: kafka.strimzi.io/v1beta2
-kind: Kafka
-metadata:
-  name: muto-kafka
-spec:
-  kafka:
-    version: 3.4.0
-    replicas: 3
-    resources:
-      requests:
-        memory: "1Gi"
-        cpu: "500m"
-      limits:
-        memory: "2Gi"
-        cpu: "1000m"
-    config:
-      # Performance tuning
-      num.network.threads: 4
-      num.io.threads: 4
-      socket.send.buffer.bytes: 102400
-      socket.receive.buffer.bytes: 102400
-      socket.request.max.bytes: 104857600
-      
-      # Replication
-      default.replication.factor: 3
-      min.insync.replicas: 2
-      
-      # Retention
-      log.retention.hours: 168
-      log.segment.bytes: 1073741824
-```
-
-### Topic Configuration
-
-Configure topics for optimal throughput:
-
-```bash
-# High-throughput topic (many partitions)
-kafka-topics.sh --create \
-  --topic muto-workflow \
-  --partitions 10 \
-  --replication-factor 3 \
-  --config min.insync.replicas=2 \
-  --config compression.type=snappy
-
-# Low-latency topic (few partitions, low retention)
-kafka-topics.sh --create \
-  --topic muto-events \
-  --partitions 3 \
-  --replication-factor 3 \
-  --config retention.ms=3600000
-```
+- Combine very short pieces of work into one agent. An agent that works for one second still costs a Pod start and up to 5 seconds until its job is finished.
+- Set `ttlAfterCompletion`, so that finished jobs and their Pods are deleted. The operator keeps every job in memory, and the API server stores them.
 
 ## Resource Allocation
 
-### Operator Pod Resources
+### Operator Resources
 
-Set CPU and memory requests/limits appropriately:
+The chart's defaults are requests of `100m` CPU and `64Mi` memory, and limits of `500m` and `128Mi`. To change them, set them in your `values.yaml`:
 
 ```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: muto-operator
-  namespace: muto-system
-spec:
-  template:
-    spec:
-      containers:
-      - name: operator
-        resources:
-          requests:
-            # These values are guaranteed
-            cpu: 500m
-            memory: 512Mi
-          limits:
-            # Max the pod can use
-            cpu: 2000m
-            memory: 2Gi
+resources:
+  requests:
+    cpu: 200m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
 ```
 
-**Sizing guidelines:**
+Then [upgrade the release](../deployment/kubernetes/install.md#upgrade-muto). A change made with `kubectl edit` is lost with the next upgrade.
 
-| Workload | CPU Request | Memory Request | CPU Limit | Memory Limit |
-|----------|-------------|-----------------|-----------|--------------|
-| Small (< 100 jobs/min) | 200m | 256Mi | 1000m | 1Gi |
-| Medium (100-500 jobs/min) | 500m | 512Mi | 2000m | 2Gi |
-| Large (500-2000 jobs/min) | 1000m | 1Gi | 4000m | 4Gi |
-| XL (> 2000 jobs/min) | 2000m | 2Gi | 8000m | 8Gi |
+These numbers are an example, not a recommendation. Choose yours from the usage under load:
+
+```bash
+kubectl top pods -n muto-system
+```
+
+A container that exceeds its memory limit is killed and restarted, so leave room above the highest usage.
 
 ### Agent Pod Resources
 
-`AgentJob` has no resource fields, and Muto sets no requests or limits on agent pods. To set defaults or limits, apply a Kubernetes `LimitRange` to the tenant's namespace.
+`AgentJob` has no resource fields, and Muto sets no requests or limits on agent Pods. To set defaults or limits, apply a Kubernetes `LimitRange` to the tenant's namespace; see [Setting Requests and Limits](../usage/best-practices.md#setting-requests-and-limits). Without requests, the scheduler can put too many agents on one node.
 
-## Horizontal Scaling
+## Scaling
 
 ### Operator Replicas
 
 Extra operator replicas (`replicaCount`, default `1`) are for availability, not throughput: the leader does all reconciling and the others stand by.
 
-### Node Scaling
+### Agents
 
-Add more nodes when operator CPU is > 80%:
+`maxReplicas` is the number of agents that a job starts for a role, all at once. Nothing scales them later.
+
+### Nodes
+
+If agent Pods stay `Pending` because no node has room, add nodes or use the autoscaler of your cluster:
 
 ```bash
-# Check current usage
+kubectl get pods -A -l muto.io/tenant --field-selector status.phase=Pending
 kubectl top nodes
-kubectl top pods -n muto-system
-
-# Scale cluster (e.g., GKE)
-gcloud container clusters resize muto-cluster --num-nodes 10
-
-# Or use cluster autoscaling
-kubectl edit deployment muto-autoscaler
 ```
 
-## Benchmarking and Performance Testing
+An autoscaler that removes nodes evicts Pods, and an evicted agent fails its job. With the Kubernetes Cluster Autoscaler, Pods without a controller, such as agents, keep their node from being removed by default.
 
-### Load Testing
+More nodes don't make the operator faster.
 
-Generate synthetic job load to test capacity:
+## Message Bus
+
+Muto neither runs a message bus nor connects to one, so there is nothing to tune in Muto. Tune the broker with its own documentation:
+
+- [NATS: JetStream](https://docs.nats.io/nats-concepts/jetstream) and [server configuration](https://docs.nats.io/running-a-nats-service/configuration)
+- [Kafka: configuration](https://kafka.apache.org/documentation/#configuration)
+
+If your agents use Muto's Go package for Kafka, give their topics **one partition**. Its `Subscribe` reads only partition 0, so messages in other partitions are never received. For more partitions, use a Kafka client with consumer groups. See [Message Bus Setup](../configuration/message-bus-setup.md#using-mutos-go-packages-in-an-agent).
+
+## Load Testing
+
+This script starts many small jobs and measures how long it takes until all have finished. It creates a Tenant and a namespace, both named `load-test`.
+
+Run it on a test cluster: each job is a Pod, and they compete with your other workloads. Check where you are connected with `kubectl config current-context`.
 
 ```bash
-#!/bin/bash
-# load-test.sh - Simple load test
+#!/usr/bin/env bash
+# load-test.sh - start NUM_JOBS jobs and wait until they have finished
+set -euo pipefail
+NUM_JOBS="${1:-100}"
+TIMEOUT="${2:-1800}"   # seconds
 
-NUM_JOBS=1000
-START_TIME=$(date +%s)
+kubectl apply -f - <<EOF
+apiVersion: muto.io/v1alpha1
+kind: Tenant
+metadata:
+  name: load-test
+spec:
+  namespace: load-test
+  isolationTier: shared
+  messageBus:
+    type: nats
+EOF
+kubectl wait tenant/load-test --for=jsonpath='{.status.ready}'=true --timeout=60s
 
-for i in $(seq 1 $NUM_JOBS); do
-  kubectl apply -f - <<EOF
-apiVersion: muto.io/v1
+start=$(date +%s)
+for i in $(seq 1 "$NUM_JOBS"); do
+  cat <<EOF
+---
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
   name: load-test-$i
-  namespace: default
+  namespace: load-test
 spec:
-  tenant: default
+  tenantRef: load-test
+  trigger:
+    type: manual
   agents:
-  - name: test-agent
-    image: alpine:latest
-    command: ["sh", "-c"]
-    args: ["echo 'Job $i'; sleep 5"]
-  timeout: 60s
+    - role: worker
+      image: hello-world:latest
 EOF
+done | kubectl create -f - > /dev/null
+
+finished=0
+while true; do
+  phases=$(kubectl get agentjobs -n load-test -o json | jq -r '.items[].status.phase')
+  succeeded=$(grep -c '^Succeeded$' <<< "$phases" || true)
+  failed=$(grep -c '^Failed$' <<< "$phases" || true)
+  finished=$((succeeded + failed))
+  seconds=$(($(date +%s) - start))
+  echo "$seconds s: $succeeded succeeded, $failed failed, $((NUM_JOBS - finished)) left"
+  [ "$finished" -ge "$NUM_JOBS" ] && break
+  if [ "$seconds" -ge "$TIMEOUT" ]; then
+    echo "Timeout" >&2
+    exit 1
+  fi
+  sleep 5
 done
 
-# Wait for all jobs to complete
-sleep 30
-while [ $(kubectl get agentjob -o json | jq '.items | length') -gt 0 ]; do
-  echo "Waiting for jobs to complete..."
-  sleep 10
-done
+[ "$seconds" -gt 0 ] || seconds=1
+echo "Throughput: $((NUM_JOBS * 60 / seconds)) jobs/minute"
+```
 
-END_TIME=$(date +%s)
-DURATION=$((END_TIME - START_TIME))
-THROUGHPUT=$((NUM_JOBS * 60 / DURATION))
+`hello-world` prints a message and exits, so this measures Muto and the cluster, not your agents. Replace the image with your own for realistic numbers. Images from Docker Hub are subject to its pull limits.
 
-echo "Completed $NUM_JOBS jobs in $DURATION seconds"
-echo "Throughput: $THROUGHPUT jobs/minute"
+Delete the jobs, the Tenant and the namespace before you run the script again:
+
+```bash
+kubectl delete agentjobs --all -n load-test
+kubectl delete tenant load-test --wait=false
+kubectl patch tenant load-test --type merge -p '{"metadata":{"finalizers":null}}'
+kubectl delete namespace load-test
 ```
 
 ### Metrics to Monitor
 
-During load testing, monitor these metrics. Muto has job-level `muto_*` metrics, so combine those with controller-runtime's reconcile metrics and container metrics:
+During load testing, watch these:
 
 ```promql
-# AgentJob reconciliations per second
-sum(rate(controller_runtime_reconcile_total{controller="agentjob"}[1m]))
+# Jobs finished per minute
+sum by (status) (rate(muto_jobs_total[5m])) * 60
 
-# P95 AgentJob reconcile latency
-histogram_quantile(0.95, sum by (le) (rate(controller_runtime_reconcile_time_seconds_bucket{controller="agentjob"}[1m])))
+# P95 time from start to completion of a job
+histogram_quantile(0.95, sum by (le) (rate(muto_job_duration_seconds_bucket[5m])))
 
-# Reconcile backlog
+# Jobs waiting to be reconciled: if this keeps growing, the operator is behind
 sum by (controller) (workqueue_depth)
 
+# P95 time a job waits before it is reconciled
+histogram_quantile(0.95, sum by (le) (rate(workqueue_queue_duration_seconds_bucket{controller="agentjob"}[5m])))
+
+# P95 AgentJob reconcile duration
+histogram_quantile(0.95, sum by (le) (rate(controller_runtime_reconcile_time_seconds_bucket{controller="agentjob"}[5m])))
+
 # Reconciliation errors per second
-sum by (controller) (rate(controller_runtime_reconcile_errors_total[1m]))
+sum by (controller) (rate(controller_runtime_reconcile_errors_total[5m]))
 
-# Operator CPU usage
-rate(container_cpu_usage_seconds_total{namespace="muto-system", container="muto-operator"}[1m])
-
-# Operator memory usage
+# Operator CPU and memory usage
+rate(container_cpu_usage_seconds_total{namespace="muto-system", container="muto-operator"}[5m])
 container_memory_working_set_bytes{namespace="muto-system", container="muto-operator"}
 ```
 
-## Optimization Checklist
+## Common Scenarios
 
-Use this checklist to optimize your Muto deployment:
+### The Operator Is Close to Its CPU or Memory Limit
 
-- [ ] **Operator Resources**: Match resource requests to workload size (see sizing table)
-- [ ] **Message Bus**: Use Kafka for high-throughput, NATS for simple
-- [ ] **Monitoring**: Enable metrics and set up dashboards
-- [ ] **Alerting**: Set alerts for error rates and latency
-- [ ] **Load Testing**: Validate capacity before production
+[Raise its limits](#operator-resources). For memory, also set `ttlAfterCompletion` on your jobs.
 
-## Common Optimization Scenarios
+### Jobs Are `Running`, but Agents Don't Start
 
-### Scenario 1: High Operator CPU or Memory Usage
+The operator has done its part. Look for what the Pods are waiting for, such as room on a node or their image:
 
-**Problem:** The operator is consistently close to its CPU or memory limit
-
-**Solution:**
 ```bash
-# Raise the operator's requests and limits
-kubectl edit deployment/muto-operator -n muto-system
-# Change spec.template.spec.containers[0].resources
+kubectl get pods -A -l muto.io/tenant --field-selector status.phase=Pending
+kubectl describe pod <pod-name> -n <tenant-namespace>
 ```
 
-### Scenario 2: Job Execution Bottleneck
+### Jobs Wait Without a Phase or in `Pending`
 
-**Problem:** Jobs complete but agents are waiting for message bus
-
-**Solution:**
-```bash
-# For Kafka, increase broker throughput
-kubectl edit statefulset kafka -n kafka
-# Increase: num.network.threads, num.io.threads
-
-# Scale message bus (add replicas)
-kubectl scale statefulset nats -n message-bus --replicas=3
-```
-
-### Scenario 3: Backlog of Pending Jobs
-
-**Problem:** Jobs are created but not scheduled
-
-**Solution:**
-```bash
-# Check if jobs are valid
-kubectl get agentjobs -o wide | grep Pending
-
-# Look for reconcile errors
-kubectl logs -n muto-system deployment/muto-operator | grep -i error
-```
-
----
+If all of them start in the end, the operator is behind: see `workqueue_depth` above. If some never do, they have a problem of their own: see [Troubleshooting](./troubleshooting.md#job-issues).
 
 ## Best Practices
 
@@ -307,12 +217,12 @@ kubectl logs -n muto-system deployment/muto-operator | grep -i error
 2. **Change one variable at a time** - Makes it easier to see the impact
 3. **Load test new configurations** - Verify changes improve performance
 4. **Monitor continuously** - Set up dashboards and alerts
-5. **Plan for growth** - Capacity plan for 2-3x your current load
-6. **Document your tuning** - Keep notes on what works for your workload
+5. **Document your tuning** - Keep notes on what works for your workload
 
 ---
 
 **See Also:**
+
 - [Monitoring and Observability](./monitoring-observability.md) - Collecting performance data
-- [Configuration Reference](../configuration/environment-variables.md) - All tunable parameters
+- [Environment Variables](../configuration/environment-variables.md) - All settings of the operator
 - [Architecture Overview](../architecture/overview.md) - Understanding the system design

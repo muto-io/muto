@@ -4,7 +4,7 @@ Thank you for your interest in contributing to Muto! This document outlines our 
 
 ## Code of Conduct
 
-We are committed to providing a welcoming and inclusive environment for all contributors. Please review and abide by our Code of Conduct.
+We are committed to providing a welcoming and inclusive environment for all contributors. Please review and abide by our [Code of Conduct](docs/development/contributing.md#code-of-conduct).
 
 ## Getting Started
 
@@ -18,7 +18,7 @@ We are committed to providing a welcoming and inclusive environment for all cont
 
 ### Prerequisites
 
-- Go 1.26+
+- Go 1.27+
 - Docker
 - kind (Kubernetes in Docker)
 - kubectl
@@ -56,7 +56,7 @@ See [test/integration/README.md](test/integration/README.md) for comprehensive t
 For detailed information about:
 - **Review SLAs and expectations**: See [Team Onboarding Guide - Review Process](docs/team/onboarding.md#review-process)
 - **Team structure and responsibilities**: See [Team Onboarding Guide - Team Structure](docs/team/onboarding.md#team-structure-overview)
-- **Code ownership and CODEOWNERS**: See [Team Onboarding Guide - Code Ownership](docs/team/onboarding.md#code-ownership--codeowners)
+- **Code ownership and CODEOWNERS**: See [Team Onboarding Guide - Code Ownership](docs/team/onboarding.md#code-ownership-and-codeowners)
 - **Dependabot workflow**: See [Team Onboarding Guide - Understanding Dependabot](docs/team/onboarding.md#understanding-dependabot)
 - **Escalation procedures**: See [Team Onboarding Guide - Escalation Path](docs/team/onboarding.md#escalation-path)
 
@@ -121,13 +121,13 @@ Tests located in `test/integration/k8s/` validate Muto's Kubernetes platform ada
 # Run all K8s tests
 make test-integration-k8s
 
-# Run specific test suite
-ginkgo -v --focus="Multi-Agent" ./test/integration/k8s
-ginkgo -v --focus="Failure" ./test/integration/k8s
-ginkgo -v --focus="Stress" ./test/integration/k8s
+# Run specific tests
+go test -tags integration ./test/integration/k8s -v -timeout 20m -ginkgo.focus="Multi-Agent"
+go test -tags integration ./test/integration/k8s -v -timeout 20m -ginkgo.focus="Failure"
+go test -tags integration ./test/integration/k8s -v -timeout 20m -ginkgo.focus="Stress"
 ```
 
-The K8s test suite uses testcontainers to spin up a k3s cluster automatically. Tests run in approximately 15-20 minutes.
+The K8s test suite uses testcontainers to spin up a k3s cluster automatically. If it can't reach or start a cluster, it **skips** all tests and still passes, so check the skip count in the output.
 
 ### Cloud Foundry (CF) Testing
 
@@ -150,13 +150,21 @@ kind, see [test/integration/README.md](test/integration/README.md#cloudfoundry-t
 
 ### Test Helpers and Utilities
 
-Common test utilities are shared between K8s and CF tests:
+Each suite has its own helpers.
 
-- **`K8sTestHelper`**: Manages unique namespaces and test counters
-- **`CFTestHelper`**: Generates unique spaces, apps, and tenant names
-- **`WaitFor`**: Generic polling utility for async verification
-- **`WaitForJobPhase`**: K8s-specific job phase waiter
-- **`WaitForTaskState`**: CF-specific task state waiter
+Kubernetes, in `test/integration/k8s/helpers_test.go`:
+
+- **`uniqueName`**: Adds a suffix that is unique to the test run
+- **`createForSpec`**: Creates an object and deletes it when the spec ends
+- **`K8sTestHelper`**: Generates unique namespace names
+
+Cloud Foundry, in `test/integration/cf/helpers_test.go` and `e2e_setup_test.go`:
+
+- **`CFTestHelper`**: Generates unique space and tenant names
+- **`testSpace`**: Creates a space on the mock or the real CF
+- **`WaitForTaskState`**: Waits until a task has a given state
+
+To wait for a condition, use Gomega's `Eventually`.
 
 See [test/integration/README.md](test/integration/README.md) for complete test infrastructure documentation including templates for adding new tests.
 
@@ -168,7 +176,7 @@ Muto uses GitHub Actions to automate testing, building, and deployment processes
 
 **File:** `.github/workflows/ci.yml`
 
-The CI workflow runs on every push and pull request:
+The CI workflow has these jobs:
 
 1. **Lint** - Code style validation using `golangci-lint`
 2. **Unit Tests** - Fast unit test suite with coverage reporting
@@ -176,12 +184,12 @@ The CI workflow runs on every push and pull request:
 4. **Kubernetes Integration Tests** - Full K8s platform adapter validation
 5. **Cloud Foundry Integration Tests** - CF platform adapter validation against a mock CF API
 6. **Helm Lint** - Chart syntax validation
+7. **CI Health Script Tests** - Tests of the scripts for the [CI health dashboard](docs/operations/ci-health.md)
 
 #### Triggers
 
 - **Pull Requests** - When PR targets main branch
 - **All Branches** - On every push
-- **Weekly** - Scheduled runs for regression testing
 
 ### Test Artifact Retention
 
@@ -196,7 +204,7 @@ The CI workflow runs on every push and pull request:
 Dedicated workflow for end-to-end testing:
 
 - **Triggers**: PR changes to platform/core/test code, pushes to main, weekly schedule
-- **K8s Tests**: Always run (required for PR approval)
+- **K8s Tests**: Always run, against a kind cluster created in the job
 - **CF Tests**: Always run, against CF on kind created in the job (no secrets needed)
 
 ### Local CI Simulation
@@ -208,6 +216,7 @@ To verify your changes pass CI locally:
 golangci-lint run ./...
 
 # Run all tests
+make test-unit
 make test-e2e
 
 # Verify build
@@ -277,18 +286,14 @@ The authoritative code ownership configuration is at [.github/CODEOWNERS](.githu
 
 #### Kubernetes Tests
 
-- **Unique Namespaces**: Always use unique namespaces per test to avoid conflicts:
+- **Unique Namespaces**: Always use unique namespaces per test to avoid conflicts. The suite runs in parallel processes, so a counter alone isn't unique:
   ```go
-  testCounter++
-  nsName := fmt.Sprintf("test-namespace-%d", testCounter)
+  nsName := uniqueName("my-feature")
   ```
 
-- **Clean Up Resources**: Always delete created resources in `AfterEach`:
+- **Clean Up Resources**: Create objects with `createForSpec`, which deletes them when the spec ends:
   ```go
-  AfterEach(func() {
-      ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-      _ = k8sClient.Delete(ctx, ns)
-  })
+  createForSpec(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}})
   ```
 
 - **Use Eventually for Async Operations**: Don't use `time.Sleep()` for async verification:
@@ -300,7 +305,7 @@ The authoritative code ownership configuration is at [.github/CODEOWNERS](.githu
   }).WithTimeout(30 * time.Second).Should(Succeed())
   ```
 
-- **Proper Resource Labeling**: Always label resources with standard labels:
+- **Find Agent Pods by Label**: Muto sets these labels on them. Don't set them yourself:
   ```yaml
   labels:
     muto.io/job: my-job
@@ -376,7 +381,7 @@ Describe("K8s Multi-Agent Coordination")
 docker ps | grep k3s
 
 # Increase timeout
-ginkgo -timeout 30m ./test/integration/k8s
+go test -tags integration ./test/integration/k8s -v -timeout 30m
 ```
 
 **CF tests use the mock server:**
@@ -415,13 +420,10 @@ When addressing feedback:
 
 ## Deployment & Releases
 
-Muto follows semantic versioning (MAJOR.MINOR.PATCH). Releases are created by maintainers and published to:
+There is no release yet. `.github/workflows/release.yml` publishes to the GitHub Container Registry (GHCR):
 
-- GitHub Releases
-- Container registries (Docker Hub, GHCR)
-- Go module repositories
-
-Release notes should summarize breaking changes, new features, and bug fixes.
+- **On every push to main**: The container images, tagged `latest` and `sha-<short commit>`
+- **On a version tag** (`v*.*.*`, set by maintainers): The container images and the Helm chart with that version
 
 ## Reporting Issues
 
@@ -435,8 +437,8 @@ When reporting bugs, please include:
 
 ## Questions?
 
-- Check existing [issues](https://github.com/muto-io/muto/issues) and [discussions](https://github.com/muto-io/muto/discussions)
-- Open a new discussion for questions or ideas
+- Check existing [issues](https://github.com/muto-io/muto/issues)
+- Open a new issue for questions or ideas
 - Reach out to the maintainers team for urgent concerns
 
 Thank you for contributing to Muto!

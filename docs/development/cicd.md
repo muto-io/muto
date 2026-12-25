@@ -4,72 +4,67 @@ Muto uses GitHub Actions for continuous integration and deployment. This documen
 
 ## Overview
 
-The CI/CD pipeline automates:
+The workflows automate:
 - **Testing** - Unit tests, integration tests, E2E tests
-- **Building** - Compile code, build container images
-- **Quality** - Code linting, type checking, security scanning
-- **Deployment** - Deploy to staging/production environments
-- **Documentation** - Build and deploy API documentation
+- **Building** - Compile the binaries; build and push container images
+- **Quality** - Lint with golangci-lint, lint the Helm chart
+- **Publishing** - Container images, the Helm chart and this documentation
+
+No workflow deploys Muto to a staging or production cluster.
 
 ## Workflows
 
 ### Main CI Workflow (`.github/workflows/ci.yml`)
 
-Runs on every pull request and push to main branch.
-
 **Triggers:**
-- Pull request to any branch
-- Push to main branch
-- Manual trigger
+- Push to any branch
+- Pull request targeting `main`
 
-**Steps:**
+**Jobs** (run independently):
 
-1. **Checkout code** - Clone repository
-2. **Setup Go** - Install Go toolchain (version from go.mod)
-3. **Setup dependencies** - Install required tools
-4. **Lint** - Run golangci-lint for code quality
-5. **Format** - Check code formatting (gofmt)
-6. **Build** - Compile binaries for multiple platforms
-7. **Unit tests** - Run `go test ./...`
-8. **Generate code** - Run code generators if needed
-9. **Security scan** - Run security vulnerability scanner
-10. **Upload artifacts** - Save build results
-
-**Outputs:**
-- Test results and coverage reports
-- Built binaries (Linux, Darwin, Windows)
-- Vulnerability scan reports
+| Job | What it does |
+|-----|--------------|
+| Lint | `golangci-lint` |
+| Unit Tests | `make test-unit`, uploads `coverage.out` |
+| Build | `make build`, and compiles the integration test packages |
+| Integration Tests (K8s) | `make test-integration-k8s` (k3s via testcontainers) |
+| Integration Tests (Cloud Foundry) | `make test-integration-cf` (mock CF server) |
+| Helm Lint | `helm lint deploy/helm/muto` |
+| CI Health Script Tests | `python -m unittest discover -s scripts/ci-health` |
 
 ### E2E Tests Workflow (`.github/workflows/e2e-tests.yml`)
 
-Runs end-to-end tests against live platforms.
+Runs the integration suites against a kind cluster and a real Cloud Foundry.
 
 **Triggers:**
-- Push to main branch
+- Pull request or push to `main` that changes `platform/**`, `core/**`, `test/integration/**`, the workflow, `Makefile`, `go.mod` or `go.sum`
 - Weekly schedule (Monday 2 AM UTC)
-- Manual trigger
 
 **Jobs:**
 
-**K8s E2E Job:**
-- Creates kind cluster (Kubernetes in Docker)
-- Deploys Muto controller
-- Runs integration tests
-- Collects test results
+**Kubernetes E2E Tests:**
+- Creates a kind cluster
+- Runs `make test-integration-k8s` against it (the suite runs the reconcilers in-process; no operator is deployed)
 - Timeout: 15 minutes
 
-**CloudFoundry E2E Job:**
+**CloudFoundry E2E Tests:**
 - Deploys [CF on kind](https://github.com/cloudfoundry/k8s-deployment) in the job
 - Runs the CF integration tests against it
-- Collects test results
 - Timeout: 45 minutes
+
+Both upload `test-results/<suite>/`. A final **E2E Tests Status** job fails unless both passed.
+
+### Release Workflow (`.github/workflows/release.yml`)
+
+- Push to `main` or a `v*.*.*` tag: builds and pushes the `muto-operator` and `muto-mcp` images to `ghcr.io/muto-io`
+- `v*.*.*` tag only: also packages the Helm chart and pushes it to `oci://ghcr.io/muto-io/charts`
 
 ### Documentation Build Workflow (`.github/workflows/pages.yml`)
 
 Builds and deploys documentation to GitHub Pages.
 
 **Triggers:**
-- Push to main branch (if docs/, `scripts/ci-health/` or the workflow changed)
+- Push to main branch (if `docs/`, `scripts/ci-health/`, `README.md`, `CONTRIBUTING.md` or the workflow changed)
 - Pull requests touching `docs/`, `scripts/ci-health/` or the workflow (build only, no deploy; metrics are not collected)
 - Daily schedule (06:00 UTC) to refresh the CI/CD health dashboard
 - Manual trigger
@@ -97,29 +92,15 @@ Posts failures and recoveries of `CI`, `E2E Tests`, `Release` and the Pages buil
 
 Requires the `SLACK_WEBHOOK_URL` repository secret; without it the job logs a notice and exits. A failure that a newer passing run has already superseded is not reported. The logic lives in `scripts/ci-health/notify.py` and is covered by the `ci-health-test` job in `ci.yml` (`python -m unittest discover -s scripts/ci-health`). See [CI/CD Health](../operations/ci-health.md) for the dashboard.
 
-### Dependabot Workflow (`.github/workflows/dependabot-auto-merge.yml`)
+### Dependabot Workflow (`.github/workflows/dependabot-auto-merge.yaml`)
 
-Automatically merges safe dependency updates.
+For pull requests opened by Dependabot:
+- Patch and minor updates are approved and get auto-merge (squash) enabled; they merge once the branch requirements are met
+- Major updates are left for manual review, and so are grouped updates, whose title names no versions
 
-**Triggers:**
-- Dependabot creates PR for dependency update
+### SLA Monitor Workflow (`.github/workflows/sla-monitor.yaml`)
 
-**Rules:**
-- Auto-merge if CI passes
-- Only for patch updates (semver minor/major require review)
-- Squash commits before merging
-
-## Status Checks
-
-The following checks must pass before merging to main:
-
-- ✅ **ci / lint** - Code quality checks
-- ✅ **ci / test** - Unit test suite
-- ✅ **ci / build** - Build succeeds
-- ✅ **e2e-tests / k8s-e2e** - Kubernetes E2E tests
-- ✅ **e2e-tests / cf-e2e** - CloudFoundry E2E tests
-
-Failed checks block merging. Review the logs to diagnose issues.
+Reports the review age of pull requests as a check, and daily labels and comments on those waiting too long.
 
 ## Running Tests Locally
 
@@ -128,8 +109,8 @@ Before pushing, run tests locally to catch issues early.
 ### Unit Tests
 
 ```bash
-# Run all tests
-go test ./...
+# Run the unit tests as CI does
+make test-unit
 
 # Run specific package
 go test ./core/agent
@@ -141,7 +122,7 @@ go test ./... -cover
 go test ./... -v
 
 # Run specific test
-go test ./core/agent -run TestAgentLifecycle
+go test ./core/agent -run TestPhaseIsTerminal
 ```
 
 ### Lint
@@ -171,12 +152,12 @@ gofmt -w ./
 ### Build
 
 ```bash
-# Build for current platform
-go build -o muto ./cmd/muto
+# Build bin/muto-operator and bin/muto-mcp for the current platform
+make build
 
-# Build for multiple platforms
-GOOS=linux GOARCH=amd64 go build -o muto-linux-amd64 ./cmd/muto
-GOOS=darwin GOARCH=amd64 go build -o muto-darwin-amd64 ./cmd/muto
+# Cross-compile
+GOOS=linux GOARCH=amd64 go build -o muto-operator-linux-amd64 ./cmd/muto-operator
+GOOS=darwin GOARCH=amd64 go build -o muto-mcp-darwin-amd64 ./cmd/muto-mcp
 ```
 
 ### Integration Tests
@@ -197,8 +178,8 @@ make test-integration-k8s
 # Create kind cluster
 make kind-up
 
-# Run E2E tests
-make test-e2e
+# Run E2E tests against it (without this variable the K8s suite starts its own k3s)
+MUTO_USE_EXISTING_CLUSTER=true make test-e2e
 
 # Clean up
 make kind-down
@@ -219,63 +200,16 @@ mkdocs serve
 
 ## Merge Requirements
 
-Before merging a PR:
-
-1. ✅ All status checks pass (CI, tests, etc.)
-2. ✅ At least one approval from maintainers
-3. ✅ No requested changes
-4. ✅ Branch is up to date with main
-5. ✅ Commits are clean (squashed if necessary)
-
-## Deployment Pipeline
-
-### Staging Deployment
-
-Automatic deployment on push to `develop` branch:
-
-```
-develop push
-    ↓
-CI passes
-    ↓
-Build container image
-    ↓
-Push to container registry
-    ↓
-Deploy to staging cluster
-    ↓
-Run smoke tests
-```
-
-### Production Deployment
-
-Manual deployment triggered from main branch:
-
-```
-Tag release (v1.2.3)
-    ↓
-CI runs full test suite
-    ↓
-Build container image
-    ↓
-Push to container registry
-    ↓
-Create GitHub Release
-    ↓
-Manual approval
-    ↓
-Deploy to production
-```
+See the [Contributing Guide](./contributing.md) for review and merge requirements. Fix failing checks before asking for review.
 
 ## Environment Variables
 
-CI workflows use these secrets (configured in GitHub):
+Workflows use these credentials:
 
 | Secret | Purpose |
 |--------|---------|
-| `REGISTRY_USERNAME` | Container registry username |
-| `REGISTRY_PASSWORD` | Container registry password |
-| `SLACK_WEBHOOK` | Slack notification webhook |
+| `GITHUB_TOKEN` | Provided by GitHub; pushes images and the chart to `ghcr.io`, reads run data |
+| `SLACK_WEBHOOK_URL` | Slack notifications (optional) |
 
 ## Troubleshooting
 
@@ -289,23 +223,19 @@ CI workflows use these secrets (configured in GitHub):
 go version  # Should match go.mod
 go mod tidy
 go mod verify
-make clean
-make test
+make test-unit
 ```
 
 ### E2E Tests Timeout
 
 **Cause:** Slow cluster or resource contention
 
-**Solution:**
+**Solution:** raise the `-timeout` flag of `test-integration-k8s` in the `Makefile`, or `CF_TEST_TIMEOUT` for the CF suite:
 ```bash
-# Raise the -timeout flags of the test-integration targets in the Makefile
-make test-e2e
-
-# Check cluster resources
-kubectl top nodes
-kubectl top pods -n muto-system
+make test-integration-cf CF_TEST_TIMEOUT=20m
 ```
+
+The workflow step and job `timeout-minutes` in `e2e-tests.yml` still apply in CI.
 
 ### Documentation Build Fails
 
@@ -316,11 +246,8 @@ kubectl top pods -n muto-system
 # Reinstall dependencies
 pip install --upgrade -r docs-requirements.txt
 
-# Validate markdown
-mkdocs build --strict
-
-# Check for broken links
-# (MkDocs plugins can validate)
+# Build and read the warnings (broken links are reported here)
+mkdocs build
 ```
 
 ### Dependabot PR Keeps Failing
@@ -331,25 +258,6 @@ mkdocs build --strict
 1. Manual merge is acceptable for incompatible updates
 2. Update code to use new API
 3. Comment on PR to request manual merge
-
-## Performance Metrics
-
-### CI Workflow Times
-
-| Component | Time | Notes |
-|-----------|------|-------|
-| Lint | ~30s | golangci-lint |
-| Build | ~1m | go build |
-| Unit tests | ~2m | All unit tests |
-| Total | ~5m | Sequential execution |
-
-### E2E Test Times
-
-| Platform | Time | Notes |
-|----------|------|-------|
-| K8s E2E | ~4m | kind cluster + tests |
-| CF E2E | ~4m | Mocked CF + tests |
-| Both | ~4m | Parallel execution |
 
 ## Best Practices
 
@@ -369,7 +277,7 @@ mkdocs build --strict
 4. **Update tests with code changes**
    - Add tests for new features
    - Update tests for changed behavior
-   - Maintain coverage above threshold
+   - Check coverage of the changed packages
 
 5. **Keep branches short-lived**
    - Merge frequently (daily if possible)

@@ -4,115 +4,61 @@ Muto maintains high code quality through comprehensive automated testing at mult
 
 ## Testing Strategy
 
-Muto uses a three-tier testing pyramid:
-
-```
-         ▲
-        /│\
-       / │ \    E2E Tests
-      /  │  \   - Full system
-     /   │   \  - Slow (min)
-    ─────────── 
-   /     │     \  Integration Tests
-  /      │      \ - Components + platform
- /       │       \- Medium (s)
-─────────────────
-│       │       │  Unit Tests
-│ Fast (ms)    │  - Single function
-│  Isolated    │  - Deterministic
-├───────────────┤
-```
+Muto has fast unit tests next to the code and integration suites that run against Kubernetes and CloudFoundry. The integration suites are also the end-to-end tests.
 
 ## Test Levels
 
-### Unit Tests (80% of tests)
+### Unit Tests
 
-Fast, focused tests for individual functions and types.
+Fast, focused tests for individual functions and types, written with the standard `testing` package.
 
-**Characteristics:**
-- No external dependencies (mock them)
-- Run in milliseconds
-- Highly deterministic
-- Easy to debug
-
-**Example:**
 ```bash
-go test ./core/agent -v
+make test-unit
 ```
 
 **Location:** `*_test.go` next to source code
 
-### Integration Tests (15% of tests)
+### Integration and End-to-End Tests
 
-Tests for multiple components working together with real platforms.
+Ginkgo suites that run the reconcilers against a real Kubernetes API (k3s or kind) and the CF adapter against a mock or real CloudFoundry.
 
-**Characteristics:**
-- Use real Kubernetes or CloudFoundry
-- Take seconds to minutes
-- Verify component communication
-- Catch integration issues
-
-**Example:**
 ```bash
-make test-integration-k8s
+make test-integration   # both suites, with go test
+make test-e2e           # both suites, with the Ginkgo runner (parallel)
 ```
 
 **Location:** `test/integration/`
 
-### End-to-End Tests (5% of tests)
-
-Full system tests simulating complete workflows.
-
-**Characteristics:**
-- Full deployment and operation
-- Take 10-20 minutes
-- Run on real platforms
-- Comprehensive coverage
-
-**Example:**
-```bash
-make test-e2e
-```
-
-**Location:** `test/e2e/`
-
 ## Running Tests Locally
 
-### Quick Tests (5 min)
+### Quick Tests
 
 ```bash
 # Unit tests only
 make test-unit
 ```
 
-### Full Test Suite (30 min)
+### Full Test Suite
 
 ```bash
 # Unit + integration
-make test
+make test-unit
+make test-integration
 ```
 
 ### Platform-Specific
 
 ```bash
 # Kubernetes only
-make test-k8s
+make test-integration-k8s
 
 # CloudFoundry only
-make test-cf
+make test-integration-cf
 ```
 
+The Kubernetes suite skips every spec, and passes, if it has no cluster and cannot start one in Docker.
+
 ## Test Coverage
-
-Target coverage by component:
-
-| Component | Target | Current |
-|-----------|--------|---------|
-| core/scheduler | 85% | 84% |
-| core/agent | 90% | 88% |
-| platform/k8s | 75% | 72% |
-| platform/cf | 75% | 70% |
-| mcp/tools | 80% | 78% |
 
 View coverage report:
 
@@ -123,41 +69,19 @@ go tool cover -html=coverage.out
 
 ## CI/CD Pipeline
 
-Tests run automatically on every push and PR:
-
-```
-Push → GitHub Actions
-  ├─ Lint (2 min)
-  ├─ Build (3 min)
-  ├─ Unit Tests (5 min)
-  ├─ Integration Tests (15 min)
-  └─ E2E Tests (20 min)
-  
-✓ All pass → Merge allowed
-✗ Any fail → PR blocked
-```
+The `CI` workflow runs lint, unit tests, build, both integration suites and a Helm lint on every push and on pull requests to `main`. The `E2E Tests` workflow also runs for changes to platform, core or test code. See [CI/CD Pipeline](../development/cicd.md).
 
 ## Testing Best Practices
 
 ### 1. Test One Thing Per Test
 
-```go
-// ✅ Good
-It("rejects job with missing tenant", func() {
-    // Single assertion
-})
-
-// ❌ Bad
-It("validates job spec", func() {
-    // Tests multiple things
-})
-```
+Each test or spec verifies one behavior.
 
 ### 2. Use Meaningful Names
 
 ```go
 // ✅ Good: Describes behavior
-It("transitions from Pending to Scheduled", func() { ... })
+It("transitions to Running phase", func() { ... })
 
 // ❌ Bad: Vague
 It("test state", func() { ... })
@@ -165,82 +89,19 @@ It("test state", func() { ... })
 
 ### 3. Test Behavior, Not Implementation
 
-```go
-// ✅ Good: Tests behavior
-Expect(job.Status).To(Equal(Completed))
+Assert on what callers can observe, such as a returned value or a resource's `status.phase`, not on private fields.
 
-// ❌ Bad: Tests internals
-Expect(job.internalState).To(Equal(done))
-```
+### 4. Fake External Dependencies
 
-### 4. Mock External Dependencies
-
-```go
-// ✅ Good: Mock platform
-mockPlatform.On("CreateTask").Return(nil)
-
-// ❌ Bad: Use real platform in unit test
-env.CreateTask() // Slow, flaky, unreliable
-```
+In unit tests, implement the interface (for example `scheduler.PlatformAdapter`) with a small fake instead of using a real platform. See [Unit Tests](./unit-tests.md#mocking-dependencies).
 
 ### 5. Clean Up After Tests
 
-```go
-// ✅ Good: Always cleanup
-AfterEach(func() {
-    env.Teardown(ctx)
-})
-
-// ❌ Bad: Leave resources around
-// Tests interfere with each other
-```
+Use `t.Cleanup` in unit tests and `DeferCleanup` in Ginkgo specs.
 
 ## Writing Tests
 
-### Test Structure
-
-Most tests follow this pattern:
-
-```go
-var _ = Describe("Component", Label("unit"), func() {
-    var obj *ObjectUnderTest
-    
-    BeforeEach(func() {
-        obj = NewObject()
-    })
-    
-    It("does something", func() {
-        // Arrange: set up test data
-        input := "test"
-        
-        // Act: execute
-        result := obj.Method(input)
-        
-        // Assert: verify
-        Expect(result).To(Equal("expected"))
-    })
-})
-```
-
-### Table-Driven Tests
-
-For testing multiple inputs:
-
-```go
-DescribeTable("Validate",
-    func(input string, expectErr bool) {
-        err := Validate(input)
-        if expectErr {
-            Expect(err).To(HaveOccurred())
-        } else {
-            Expect(err).NotTo(HaveOccurred())
-        }
-    },
-    Entry("valid input", "valid", false),
-    Entry("empty input", "", true),
-    Entry("special chars", "!@#$", true),
-)
-```
+See [Unit Tests](./unit-tests.md) and [Integration Tests](./integration-tests.md).
 
 ## Troubleshooting Tests
 
@@ -263,14 +124,17 @@ go test ./... -v
 # Increase timeout
 go test ./... -timeout 40m
 
-# Run single test with debug
-go test -run TestName -v -ginkgo.show-node-events=all
+# Run a single unit test
+go test ./core/scheduler -run TestCancelJob -v
+
+# Run integration specs with debug output
+go test -tags integration ./test/integration/k8s -v -ginkgo.focus="Tenant" -ginkgo.show-node-events
 ```
 
 ### Tests Fail Intermittently
 
 **Flaky tests usually indicate:**
-- Missing explicit waits (use `Eventually()`)
+- Missing explicit waits (use `Eventually()` in Ginkgo specs)
 - Race conditions (run with `-race`)
 - Non-deterministic test data
 
@@ -284,12 +148,12 @@ go test -race ./...
 # Check Docker
 docker ps
 
-# Check Kind
-kind cluster-info
+# Check kind
+kind get clusters
 
 # Recreate cluster
-kind delete cluster --name test
-kind create cluster --name test
+make kind-down
+make kind-up
 ```
 
 ## Performance
@@ -297,14 +161,14 @@ kind create cluster --name test
 ### Optimize Unit Tests
 
 - Minimize setup/teardown
-- Use mocks instead of real objects
+- Use fakes instead of real platforms
 - Avoid sleep, use explicit waits
 
 ### Optimize Integration Tests
 
-- Reuse test environment across tests when possible
-- Run tests in parallel: `go test -parallel 8 ./...`
-- Cache test images
+- The suites already share one cluster per run
+- `make test-integration-k8s` and `make test-integration-cf` run specs in parallel
+- `make test-profile` shows the slowest specs ([Test Profiling](./test-profiling.md))
 
 ## Continuous Integration
 
@@ -312,7 +176,7 @@ Tests run in GitHub Actions. View results:
 
 1. **On PR:** Check "Checks" tab
 2. **On main:** Check GitHub Actions history
-3. **Local:** Run `make test-all`
+3. **Local:** Run `make test-unit` and `make test-e2e`
 
 All tests must pass before merging to main.
 

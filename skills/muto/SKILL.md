@@ -1,81 +1,102 @@
 ---
 name: muto
-description: Schedule and manage agent workloads via the Muto operator
-trigger: /muto, or when user asks to schedule agents, run agent workloads, check job status, or manage multi-agent tasks
+description: Start and manage single agents on Kubernetes through the Muto MCP server. Use when the user asks to run or schedule an agent with Muto, check the status of its job, read its output, or cancel it.
 ---
 
 # Muto Agent Scheduler
 
-Use these MCP tools to schedule and manage agent workloads on the Muto operator.
+Use the tools of the `muto` MCP server to start and manage agents. The server creates Kubernetes Pods directly. It doesn't create `AgentJob` resources, doesn't support Cloud Foundry, and only knows the jobs started since it was launched.
 
-Muto runs on **Kubernetes** (primary) or **Cloud Foundry** (single instance). The operator handles multi-tenant isolation and job scheduling across both platforms.
+**One agent per tenant at a time**: the Pod is always named `muto-<tenant_id>-worker`, and stays after the agent has finished. The next job for the tenant fails with `already exists` until that Pod is deleted.
+
+For several agents in one job, a message bus topic, or automatic cleanup, create an `AgentJob` with `kubectl` instead: see [Scheduling Agent Jobs](https://github.com/muto-io/muto/blob/main/docs/usage/scheduling-agent-jobs.md).
 
 ## Standard Workflow
 
-1. **Verify tenant** - always call `muto:describe_tenant` first to confirm the tenant is ready and note its isolation tier.
-2. **Schedule job** - call `muto:schedule_agent_job` with a unique job ID, tenant ID, image, and TTL.
-3. **Poll status** - call `muto:get_job_status` every 5–10 seconds until phase is `Succeeded` or `Failed`.
-4. **Cancel if needed** - call `muto:cancel_job` if the user requests early termination.
-5. **Fleet view** - call `muto:list_active_agents` to see all running jobs for a tenant.
+1. **Schedule the job** - call `schedule_agent_job` with a new job ID.
+2. **Record the Pod's UID** - right after the call succeeds, run the command in [Check the Pod](#check-the-pod) and remember the UID together with the job ID.
+3. **Poll the status** - call `get_job_status` every 5–10 seconds until `Phase` is `Succeeded`, `Failed` or `Terminating`. `Terminating` means that the job was cancelled, and never changes again. A job has no maximum run time: if it stays `Running` for longer than expected, check the Pod with `kubectl describe pod`, for example for an image that can't be pulled.
+4. **Read the output** - no tool returns logs. [Check the Pod](#check-the-pod), then use `kubectl logs muto-<tenant_id>-worker -n <namespace>`.
+5. **Remove the Pod** - before scheduling the tenant's next job, [check the Pod](#check-the-pod) again, and call `cancel_job` only if the UID is unchanged. This also applies to a finished job. It deletes the logs, so ask the user first if they may still need them.
+
+`<namespace>` is the server's `MUTO_NAMESPACE`, by default `default`, not the Tenant's namespace. In Claude Code, `claude mcp get muto` shows the variable under `Environment` if it is set there. If you can't tell, ask the user.
+
+### Check the Pod
+
+Other sessions and users can start agents for the same tenant, and their Pod has the same name. `cancel_job` deletes whatever Pod has that name, even if your job finished long ago. So read the UID before **every** `cancel_job`:
+
+```bash
+kubectl get pod muto-<tenant_id>-worker -n <namespace> -o jsonpath='{.metadata.uid}'
+```
+
+| Result | What to do |
+|---|---|
+| The UID you recorded for this job | It is your Pod: go on |
+| `NotFound` | The Pod is gone: don't call `cancel_job`, there is nothing to remove |
+| Another UID, or you recorded none | Treat it as someone else's Pod, which may be running: don't call `cancel_job` or delete it. Stop and ask the user |
+| Any other error | You don't know whose Pod it is: don't call `cancel_job`. Tell the user |
 
 ## Tools
 
-### `muto:schedule_agent_job`
-Schedule a new agent job.
+### `schedule_agent_job`
 
-| Parameter | Type | Required | Description |
-|---|---|---|---|
-| `job_id` | string | yes | Unique identifier for this job |
-| `tenant_id` | string | yes | Tenant to run the job under |
-| `image` | string | yes | Container image for the worker agent |
-| `trigger_source` | string | no | Event source URL (e.g. `nats://tasks.inbound`) |
-| `ttl` | number | no | Seconds before cleanup after completion (default 300) |
+All parameters are required.
 
-### `muto:get_job_status`
-Returns: `phase` (Pending/Running/Succeeded/Failed/Terminating), `activeAgents`, `startedAt`, `completedAt`.
+| Parameter | Type | Description |
+|---|---|---|
+| `job_id` | string | New for this server, across all tenants. Can't be reused, even after `cancel_job` |
+| `tenant_id` | string | Lowercase letters, digits and hyphens. Not checked against existing Tenants |
+| `image` | string | Container image. Its entrypoint runs; a command, arguments or environment can't be set |
+| `trigger_source` | string | Accepted but not acted on. Use `manual` |
+| `ttl` | number | Accepted but not acted on: nothing is cleaned up. Use `0` |
 
-### `muto:cancel_job`
-Sets the job to Terminating and cleans up all agent Pods.
-
-### `muto:list_active_agents`
-Lists all non-terminal AgentJobs for a tenant.
-
-### `muto:describe_tenant`
-Returns: `isolationTier` (shared/dedicated), `messageBusType` (nats/kafka), `namespace`, `ready`.
-
-## AgentJob Spec Reference
-
-```yaml
-job_id: my-analysis-job          # must be unique per tenant
-tenant_id: acme                  # must match an existing ready Tenant
-image: ghcr.io/acme/worker:latest
-trigger_source: nats://tasks.inbound
-ttl: 300                         # 5 minutes after completion
+```json
+{
+  "job_id": "my-analysis-1",
+  "tenant_id": "acme",
+  "image": "ghcr.io/acme/worker:v1.0.0",
+  "trigger_source": "manual",
+  "ttl": 0
+}
 ```
 
-### Platform Support
+The job starts right away. There is no scheduling for later, and no retry.
 
-| Feature | Kubernetes | Cloud Foundry |
-|---------|------------|---------------|
-| Multi-replica agents | ✅ Full support (maxReplicas) | ✅ Runs as CF tasks |
-| Message bus types | ✅ NATS, Kafka | ✅ NATS, Kafka |
-| Tenant isolation | ✅ Shared/dedicated tiers | ✅ Shared/dedicated tiers |
-| Horizontal scaling | ✅ Multiple operator instances | ⚠️ Single operator instance |
+### `get_job_status`
+
+Takes `job_id`. Returns JSON; only `Phase` is filled in. Ignore `ActiveAgents` (always 0), `StartedAt` and `CompletedAt` (always null).
+
+### `cancel_job`
+
+Takes `job_id`. Deletes the Pod named `muto-<tenant_id>-worker`, running or finished, even if it now belongs to a newer job or another session, and even if the call returns an error.
+
+Always [check the Pod](#check-the-pod) first. Never cancel a job twice.
+
+### `list_active_agents`
+
+Takes `tenant_id`. Lists the tenant's jobs in phase `Running` or `Terminating` that this server started. Returns `null` if there are none. Cancelled jobs stay in the list.
+
+### `describe_tenant`
+
+Takes `tenant_id`. Returns `tenantId`, `activeJobs` (the length of the list above) and a `note`. It doesn't read the Tenant: to see whether it exists and is ready, use `kubectl get tenant <tenant_id> -o yaml`.
 
 ## Phases
 
 | Phase | Meaning |
 |---|---|
-| Pending | Job created, agents not yet spawned |
-| Running | Agents are active and processing |
-| Succeeded | All agents completed successfully |
-| Failed | One or more agents failed |
-| Terminating | Cleanup in progress, Pods being deleted |
+| Running | The Pod was created; it may still be waiting for its image |
+| Succeeded | The agent finished successfully |
+| Failed | The agent failed, or its Pod was deleted from outside. The tenant's Pod may now be someone else's: [check it](#check-the-pod) |
+| Terminating | The job was cancelled. This is its final phase |
 
-## Deployment
+## If a Call Fails
 
-For information on how to deploy and configure the Muto operator:
+| Error contains | What to do |
+|---|---|
+| `already exists` | A Pod for the tenant is still there. [Check it](#check-the-pod). If its UID is the one you recorded and that job has finished, call `cancel_job` for that job. If you have already cancelled that job, the Pod is stopping, which can take 30 seconds: wait and try again. If the UID differs or you recorded none, stop and ask the user; don't cancel or delete anything |
+| `already scheduled` | Choose another `job_id` |
+| `job "..." not found` | This server didn't start the job, or was restarted since. Check the Pod with `kubectl` |
 
-- **Kubernetes** – See [`deploy/helm/`](https://github.com/muto-io/muto/tree/main/deploy/helm) for Helm chart
-- **Cloud Foundry** – See [`deploy/cf/README.md`](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md) for CF deployment guide
-- **Local development** – Use `make kind-up` to spin up a local test cluster
+## Setup
+
+Build the server with `make build` in a clone of the [repository](https://github.com/muto-io/muto), then register `bin/muto-mcp` as a stdio server. See the [MCP Tools Reference](https://github.com/muto-io/muto/blob/main/docs/api-reference/mcp-tools.md).

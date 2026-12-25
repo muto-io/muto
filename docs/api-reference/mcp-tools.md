@@ -1,715 +1,269 @@
 # MCP Tools Reference
 
-Complete specification of Muto's Model Context Protocol (MCP) tools for LLM integration. These tools allow Claude and other MCP clients to schedule, monitor, and manage agent jobs directly.
+`muto-mcp` is a Model Context Protocol (MCP) server that lets Claude and other MCP clients start, check and cancel agents.
 
-## Overview
+| Tool | Arguments | Purpose |
+|---|---|---|
+| [`schedule_agent_job`](#schedule_agent_job) | `job_id`, `tenant_id`, `image`, `trigger_source`, `ttl` | Start an agent |
+| [`get_job_status`](#get_job_status) | `job_id` | Phase of a job |
+| [`cancel_job`](#cancel_job) | `job_id` | Delete a job's Pod |
+| [`list_active_agents`](#list_active_agents) | `tenant_id` | Jobs of a tenant that haven't finished |
+| [`describe_tenant`](#describe_tenant) | `tenant_id` | Number of those jobs |
 
-Muto provides 5 primary MCP tools that allow LLMs (Claude, etc.) to interact with the agent scheduler:
+All arguments are required.
 
-1. **ScheduleJob** - Create and schedule a new agent job
-2. **GetJobStatus** - Retrieve current status of a job
-3. **ListJobs** - List active jobs for a tenant
-4. **CancelJob** - Cancel a running or pending job
-5. **DescribeTenant** - Get tenant configuration and status
+## Limitations
 
-All tools operate through the Muto MCP server endpoint (default: `http://localhost:3000`).
+The server has its own scheduler, separate from the operator. Know these limits before you use it:
+
+- **Kubernetes only.** It ignores `MUTO_PLATFORM` and can't start Cloud Foundry tasks.
+- **It creates Pods, not `AgentJob`s.** Its jobs don't show up in `kubectl get agentjobs`, in an `AgentFleet` or in the operator's metrics. The operator doesn't have to be running.
+- **One agent per tenant at a time.** The Pod is always named `muto-<tenant_id>-worker`. While that Pod exists, even after it has finished, scheduling another job for the tenant fails with `already exists`. See [Run the next job](#run-the-next-job).
+- **No automatic cleanup.** `ttl` is accepted but not acted on.
+- **Jobs are kept in memory only.** When the server stops, it forgets them, but their Pods stay. An MCP client usually starts its own server process, so a new session doesn't know the jobs of an earlier one, and two clients don't see each other's jobs.
+- **One namespace.** All Pods go to the namespace in `MUTO_NAMESPACE` (default `default`), whatever namespace the Tenant has. The namespace must exist.
+- **Tenants aren't checked.** Any `tenant_id` is accepted, whether or not a Tenant with that name exists.
+- **One agent per job.** Its role is always `worker`. For several agents, a message bus topic or automatic cleanup, create an [`AgentJob`](./crd-types.md#agentjob) instead.
+
+The agent's container gets `MUTO_TENANT` and `MUTO_ROLE`, but no job ID, topic or A2A variables.
+
+## Setup
+
+The server talks over standard input and output, so the MCP client starts it. It has no port or URL. Build it from a clone of the repository, and register it with Claude Code:
+
+```bash
+make build
+claude mcp add --scope user muto -- "$PWD/bin/muto-mcp"
+```
+
+With `--scope user`, the server is available in all your projects. Without it, Claude Code only offers it in the directory where you ran the command.
+
+To start agents in another namespace, register the server with `MUTO_NAMESPACE`. If it is already registered, remove it first, because adding the same name again fails:
+
+```bash
+claude mcp remove --scope user muto   # only if already registered
+claude mcp add --scope user muto --env MUTO_NAMESPACE=tenant-a -- "$PWD/bin/muto-mcp"
+```
+
+For other clients, configure the absolute path of `bin/muto-mcp` as the command of a stdio server.
+
+### Access
+
+The server uses your kubeconfig and its current context, or the service account when it runs in a Pod. It needs permission to `create`, `get` and `delete` Pods in its namespace.
+
+It has no authentication or permission checks of its own: whoever can use the client can start any image, for any tenant ID, with those permissions. To restrict that, give the server a kubeconfig with fewer permissions.
 
 ---
 
-## ScheduleJob Tool
+## Results and Errors
 
-### Description
-
-Creates and schedules a new agent job with the specified configuration. Returns immediately with a job ID; the actual execution is asynchronous.
-
-### Request Parameters
-
-#### `jobID` (string)
-- **Type**: string
-- **Required**: yes
-- **Constraints**: Alphanumeric and hyphens only, max 255 characters
-- **Description**: Unique identifier for this job (must be unique within the tenant)
-- **Example**: `"data-pipeline-2026-09-03-001"`
-
-#### `tenantID` (string)
-- **Type**: string
-- **Required**: yes
-- **Description**: Tenant that owns this job
-- **Constraints**: Must reference an existing Tenant resource
-- **Example**: `"tenant-a"`
-
-#### `image` (string)
-- **Type**: string
-- **Required**: yes
-- **Description**: Container image to execute
-- **Format**: Docker image reference (`registry/name:tag`)
-- **Example**: `"gcr.io/myorg/data-processor:v1.2.3"`
-
-#### `triggerSource` (string)
-- **Type**: string
-- **Required**: no
-- **Default**: Empty string (manual trigger)
-- **Description**: Source or context for this job trigger
-- **Usage**: Can be a topic name, event ID, or other contextual information
-- **Example**: `"workflow/data-ready"`
-
-#### `ttl` (integer)
-- **Type**: int32
-- **Required**: no
-- **Default**: 0 (no automatic cleanup)
-- **Constraints**: >= 0
-- **Unit**: seconds
-- **Description**: Time-to-live after job completion. Job and associated resources are deleted after this duration expires
-- **Example**: `3600` (delete after 1 hour)
-
-### Request Example
+Every tool returns one text. For `get_job_status`, `list_active_agents` and `describe_tenant` that text is JSON. Errors are also plain text, in a result with `isError: true`; there are no error codes:
 
 ```json
 {
-  "method": "scheduleJob",
-  "params": {
-    "jobID": "transform-daily-2026-09-03",
-    "tenantID": "tenant-a",
-    "image": "gcr.io/myorg/transformer:v2.1.0",
-    "triggerSource": "schedule/daily-2am",
-    "ttl": 86400
-  }
+  "content": [{ "type": "text", "text": "get_job_status failed: get status: job \"summarise-42\" not found" }],
+  "isError": true
 }
 ```
 
-### Response Format
-
-#### Success Response (HTTP 200)
-
-```json
-{
-  "jobID": "transform-daily-2026-09-03",
-  "status": "Pending",
-  "createdAt": "2026-09-03T10:30:45.123Z",
-  "message": "Job scheduled successfully"
-}
-```
-
-#### Error Response (HTTP 400-500)
-
-```json
-{
-  "error": "invalid_request",
-  "message": "Tenant 'tenant-x' not found",
-  "details": {
-    "field": "tenantID",
-    "reason": "tenant_not_found"
-  }
-}
-```
-
-### Return Fields
-
-#### `jobID` (string)
-- The job ID passed in the request
-
-#### `status` (string)
-- Initial status, always `"Pending"`
-
-#### `createdAt` (string)
-- RFC3339 timestamp when the job was created
-
-#### `message` (string)
-- Human-readable success message
-
-### Common Error Codes
-
-| Code | HTTP | Reason |
-|------|------|--------|
-| `invalid_request` | 400 | Missing or malformed parameters |
-| `job_already_exists` | 409 | JobID already exists in this tenant |
-| `tenant_not_found` | 404 | TenantID doesn't reference existing Tenant |
-| `invalid_image` | 400 | Image format invalid or not accessible |
-| `scheduler_error` | 500 | Internal scheduler error |
+A missing argument gives, for example, `required argument "trigger_source" not found`.
 
 ---
 
-## GetJobStatus Tool
+## schedule_agent_job
 
-### Description
+Creates the Pod and returns. It doesn't wait until the agent runs or has finished.
 
-Retrieves detailed status information for a specific job, including current phase, active agents, timing, and error details if applicable.
+| Argument | Type | Meaning |
+|---|---|---|
+| `job_id` | string | Your name for the job, for the other tools. Must be new for this server process, across all tenants; cancelling a job doesn't free its ID. It isn't written to the Pod. |
+| `tenant_id` | string | Becomes part of the Pod name, so use lowercase letters, digits and hyphens. |
+| `image` | string | Container image. Its own entrypoint runs; you can't pass a command, arguments or environment variables. |
+| `trigger_source` | string | Accepted but not acted on. `list_active_agents` shows it again. The job always starts right away. |
+| `ttl` | number | Accepted but not acted on. A value below 0 is rejected. Use `0`. |
 
-### Request Parameters
-
-#### `jobID` (string)
-- **Type**: string
-- **Required**: yes
-- **Description**: Unique identifier of the job to query
-- **Example**: `"transform-daily-2026-09-03"`
-
-### Request Example
+Example arguments:
 
 ```json
 {
-  "method": "getJobStatus",
-  "params": {
-    "jobID": "transform-daily-2026-09-03"
-  }
+  "job_id": "summarise-42",
+  "tenant_id": "tenant-a",
+  "image": "registry.example.com/summariser:v1.0.0",
+  "trigger_source": "manual",
+  "ttl": 0
 }
 ```
 
-### Response Format
+Result:
 
-#### Success Response (HTTP 200)
+```
+Job "summarise-42" scheduled successfully.
+```
+
+Common errors:
+
+| Error contains | Cause |
+|---|---|
+| `pods "muto-tenant-a-worker" already exists` | The tenant's previous Pod is still there. See [Run the next job](#run-the-next-job). |
+| `job "summarise-42" already scheduled` | This server has already used the ID. Choose another one. |
+| `namespaces "..." not found` | The namespace in `MUTO_NAMESPACE` doesn't exist. |
+
+An image that can't be pulled gives no error: the job stays `Running`. Check the Pod with `kubectl describe pod`.
+
+---
+
+## get_job_status
+
+Example result:
 
 ```json
 {
-  "jobID": "transform-daily-2026-09-03",
-  "tenantID": "tenant-a",
-  "phase": "Running",
-  "activeAgents": 2,
-  "startedAt": "2026-09-03T10:31:12.456Z",
-  "completedAt": null,
-  "progress": {
-    "totalSteps": 3,
-    "completedSteps": 1,
-    "currentStep": "Transform"
-  },
-  "agents": [
-    {
-      "role": "extractor",
-      "status": "Completed",
-      "startedAt": "2026-09-03T10:31:12Z",
-      "completedAt": "2026-09-03T10:35:20Z"
-    },
-    {
-      "role": "transformer",
-      "status": "Running",
-      "startedAt": "2026-09-03T10:35:25Z",
-      "completedAt": null
-    }
-  ]
+  "Phase": "Running",
+  "ActiveAgents": 0,
+  "StartedAt": null,
+  "CompletedAt": null
 }
 ```
 
-#### Error Response (HTTP 404)
-
-```json
-{
-  "error": "job_not_found",
-  "message": "Job 'nonexistent-job' not found",
-  "jobID": "nonexistent-job"
-}
-```
-
-### Return Fields
-
-#### `jobID` (string)
-- The job ID queried
-
-#### `tenantID` (string)
-- Tenant that owns this job
-
-#### `phase` (string)
-- Current job phase: `Pending`, `Running`, `Succeeded`, `Failed`, `Terminating`
-
-#### `activeAgents` (integer)
-- Number of currently running agent instances
-
-#### `startedAt` (string, nullable)
-- RFC3339 timestamp when job transitioned to Running (null if still Pending)
-
-#### `completedAt` (string, nullable)
-- RFC3339 timestamp when job reached terminal phase (null if not terminal)
-
-#### `progress` (object, optional)
-- Advanced status information
-- `totalSteps`: Total stages in the workflow
-- `completedSteps`: Stages completed
-- `currentStep`: Human-readable name of current stage
-
-#### `agents` (array of objects)
-- Detail for each agent role in the job
-
-**Agent Status Fields:**
-- `role` (string): Agent role name
-- `status` (string): Current phase
-- `startedAt` (string): When this agent started
-- `completedAt` (string, nullable): When this agent finished
-
-### Phase Definitions
+Only `Phase` is filled in. `ActiveAgents` is always `0`, and the timestamps are always `null`.
 
 | Phase | Meaning |
-|-------|---------|
-| `Pending` | Created, not yet scheduled |
-| `Running` | At least one agent actively executing |
-| `Succeeded` | All agents completed successfully |
-| `Failed` | One or more agents failed (may retry) |
-| `Terminating` | Job being cleaned up |
+|---|---|
+| `Running` | The Pod was created. It may still be waiting, for example for its image. |
+| `Succeeded` | The Pod finished successfully. |
+| `Failed` | The Pod failed, or it was deleted before its result was recorded and without cancelling this job, for example by cancelling an older job of the tenant. |
+| `Terminating` | The job was cancelled. It keeps this phase, also after the Pod is gone. |
+
+The server checks the Pod every 5 seconds. A job has no maximum run time and isn't retried. The status has no reason for a failure; look at the [agent's output](#read-the-output).
 
 ---
 
-## ListJobs Tool
+## cancel_job
 
-### Description
+Deletes the job's Pod, and with it the logs. The Pod gets the usual 30 seconds to stop. Works for running and finished jobs.
 
-Lists active agent jobs for a specific tenant with optional filtering and pagination.
-
-### Request Parameters
-
-#### `tenantID` (string)
-- **Type**: string
-- **Required**: yes
-- **Description**: Tenant to list jobs for
-- **Example**: `"tenant-a"`
-
-#### `filter` (object, optional)
-- **Description**: Filter active jobs by phase or other criteria
-
-**Filter Fields:**
-
-**`filter.phase`** (string)
-- **Enum**: `Pending`, `Running`, `Succeeded`, `Failed`, `Terminating`
-- **Optional**: yes
-- **Description**: Only return jobs in this phase
-- **Example**: `"Running"`
-
-**`filter.role`** (string)
-- **Optional**: yes
-- **Description**: Only return jobs that include this agent role
-- **Example**: `"transformer"`
-
-**`filter.before`** (string)
-- **Format**: RFC3339 timestamp
-- **Optional**: yes
-- **Description**: Only return jobs created before this time
-- **Example**: `"2026-09-03T10:00:00Z"`
-
-**`filter.after`** (string)
-- **Format**: RFC3339 timestamp
-- **Optional**: yes
-- **Description**: Only return jobs created after this time
-- **Example**: `"2026-09-03T08:00:00Z"`
-
-#### `limit` (integer)
-- **Type**: int32
-- **Default**: 25
-- **Constraints**: 1-100
-- **Description**: Maximum number of jobs to return
-- **Example**: `50`
-
-#### `offset` (integer)
-- **Type**: int32
-- **Default**: 0
-- **Description**: Number of jobs to skip (for pagination)
-- **Example**: `0`
-
-### Request Example
-
-```json
-{
-  "method": "listJobs",
-  "params": {
-    "tenantID": "tenant-a",
-    "filter": {
-      "phase": "Running"
-    },
-    "limit": 10,
-    "offset": 0
-  }
-}
+```
+Job "summarise-42" cancelled successfully.
 ```
 
-### Response Format
+!!! warning "Can delete another job's Pod"
+    All jobs of a tenant use the same Pod name, also those started by other sessions and users, and `cancel_job` deletes by name. If your job's Pod has been replaced since, the new Pod is deleted, even if it is running, your job finished long ago, or the call returns an error. [Check the Pod](#check-that-the-pod-is-yours) before each call.
 
-#### Success Response (HTTP 200)
+Cancelling a job a second time returns `cancel_job failed: invalid transition: Terminating + Cancelled`.
+
+---
+
+## list_active_agents
+
+Returns the tenant's jobs that this server started and that are `Running` or `Terminating`. Cancelled jobs stay in the list until the server stops. Without any, the result is `null`.
 
 ```json
-{
-  "tenantID": "tenant-a",
-  "totalCount": 23,
-  "returnedCount": 10,
-  "offset": 0,
-  "limit": 10,
-  "jobs": [
-    {
-      "jobID": "transform-2026-09-03-001",
-      "phase": "Running",
-      "activeAgents": 2,
-      "createdAt": "2026-09-03T10:30:45Z",
-      "startedAt": "2026-09-03T10:31:12Z",
-      "completedAt": null
+[
+  {
+    "ID": "summarise-42",
+    "TenantID": "tenant-a",
+    "Spec": {
+      "TenantRef": "tenant-a",
+      "Trigger": { "Type": "event", "Source": "manual" },
+      "Agents": [
+        {
+          "Role": "worker",
+          "Image": "registry.example.com/summariser:v1.0.0",
+          "Command": "",
+          "MaxReplicas": 1
+        }
+      ],
+      "MessageBus": { "Topic": "tenant.tenant-a.summarise-42", "Type": "" },
+      "TTLAfterCompletion": 0,
+      "Name": "",
+      "Namespace": "",
+      "Labels": null,
+      "JobID": "",
+      "JobUID": ""
     },
-    {
-      "jobID": "transform-2026-09-03-002",
-      "phase": "Pending",
-      "activeAgents": 0,
-      "createdAt": "2026-09-03T10:25:30Z",
-      "startedAt": null,
-      "completedAt": null
+    "Status": {
+      "Phase": "Running",
+      "ActiveAgents": 0,
+      "StartedAt": null,
+      "CompletedAt": null
     }
-  ]
-}
+  }
+]
 ```
 
-### Return Fields
-
-#### `tenantID` (string)
-- Tenant queried
-
-#### `totalCount` (integer)
-- Total number of matching jobs (after filtering)
-
-#### `returnedCount` (integer)
-- Number of jobs in this response
-
-#### `offset` (integer)
-- Pagination offset used
-
-#### `limit` (integer)
-- Pagination limit used
-
-#### `jobs` (array of objects)
-- Job summaries
-
-**Job Summary Fields:**
-- `jobID`: Job identifier
-- `phase`: Current phase
-- `activeAgents`: Number of running instances
-- `createdAt`: RFC3339 creation timestamp
-- `startedAt`: When execution began (nullable)
-- `completedAt`: When job finished (nullable)
+The trigger type is always `event`, and has no effect. The topic is shown here only: the agent doesn't receive it.
 
 ---
 
-## CancelJob Tool
+## describe_tenant
 
-### Description
-
-Cancels a running or pending job. Cancellation is asynchronous; use GetJobStatus to verify the job has reached the terminal `Cancelled` phase.
-
-### Request Parameters
-
-#### `jobID` (string)
-- **Type**: string
-- **Required**: yes
-- **Description**: Job to cancel
-- **Example**: `"transform-daily-2026-09-03"`
-
-#### `reason` (string, optional)
-- **Type**: string
-- **Description**: Human-readable reason for cancellation (for logging/audit)
-- **Example**: `"User requested cancellation via Claude"`
-
-### Request Example
+Returns the number of jobs `list_active_agents` would return, including cancelled ones:
 
 ```json
 {
-  "method": "cancelJob",
-  "params": {
-    "jobID": "transform-daily-2026-09-03",
-    "reason": "Out of memory error detected, aborting"
-  }
-}
-```
-
-### Response Format
-
-#### Success Response (HTTP 200)
-
-```json
-{
-  "jobID": "transform-daily-2026-09-03",
-  "status": "Terminating",
-  "message": "Job cancellation initiated",
-  "previousPhase": "Running"
-}
-```
-
-#### Error Response (HTTP 404)
-
-```json
-{
-  "error": "job_not_found",
-  "message": "Job 'transform-daily-2026-09-03' not found"
-}
-```
-
-#### Error Response: Already Terminal (HTTP 409)
-
-```json
-{
-  "error": "job_already_terminal",
-  "message": "Cannot cancel job already in phase: Succeeded",
-  "currentPhase": "Succeeded"
-}
-```
-
-### Return Fields
-
-#### `jobID` (string)
-- The job ID being cancelled
-
-#### `status` (string)
-- New status after cancellation request (usually `"Terminating"`)
-
-#### `message` (string)
-- Human-readable confirmation
-
-#### `previousPhase` (string)
-- Phase the job was in before cancellation
-
-### Cancellation Semantics
-
-- **Idempotent**: Cancelling an already-cancelled job succeeds
-- **Graceful**: Running agents receive SIGTERM; cleanup waits up to 30 seconds
-- **Asynchronous**: Cancellation is requested immediately, but pods may take time to terminate
-- **Irreversible**: Cancelled jobs cannot be resumed
-
----
-
-## DescribeTenant Tool
-
-### Description
-
-Returns observable information about a tenant from the scheduler's perspective, including active job count and isolation configuration.
-
-### Request Parameters
-
-#### `tenantID` (string)
-- **Type**: string
-- **Required**: yes
-- **Description**: Tenant to describe
-- **Example**: `"tenant-a"`
-
-### Request Example
-
-```json
-{
-  "method": "describeTenant",
-  "params": {
-    "tenantID": "tenant-a"
-  }
-}
-```
-
-### Response Format
-
-#### Success Response (HTTP 200)
-
-```json
-{
-  "tenantID": "tenant-a",
-  "activeJobs": 5,
+  "tenantId": "tenant-a",
+  "activeJobs": 1,
   "note": "For isolation tier and bus config, check the Tenant CR: kubectl get tenant tenant-a"
 }
 ```
 
-#### Error Response (HTTP 404)
-
-```json
-{
-  "error": "tenant_not_found",
-  "message": "Tenant 'tenant-x' not found"
-}
-```
-
-### Return Fields
-
-#### `tenantID` (string)
-- The tenant ID queried
-
-#### `activeJobs` (integer)
-- Number of currently active (non-terminal) jobs for this tenant
-
-#### `note` (string)
-- Guidance: Full tenant configuration (isolation tier, message bus type) is not returned here; check the Tenant CRD via kubectl
-
-### Note on Tenant Configuration
-
-The MCP tool intentionally returns limited tenant info. For complete tenant details, check the Tenant CRD:
+It doesn't read the Tenant, so the result is no proof that the Tenant exists or is ready. For that, use `kubectl`:
 
 ```bash
-kubectl get tenant <tenantID> -o yaml
-```
-
-This separation of concerns maintains security (MCP clients don't need to know detailed configuration) and directs users to the authoritative source (Kubernetes API).
-
----
-
-## Tool Response Status Codes
-
-### HTTP 200 OK
-- Request succeeded, response body contains result
-
-### HTTP 400 Bad Request
-- Request parameters invalid or malformed
-- Example: Missing required parameter, invalid enum value
-
-### HTTP 404 Not Found
-- Resource doesn't exist
-- Example: Job not found, Tenant not found
-
-### HTTP 409 Conflict
-- Operation conflicts with current state
-- Example: Job ID already exists, job already terminal
-
-### HTTP 500 Internal Server Error
-- Unexpected server error
-- Example: Scheduler panic, database unavailable
-
----
-
-## Authentication & Authorization
-
-The MCP server should be deployed with appropriate authentication:
-
-- **In-Cluster**: Use Kubernetes service account authentication (bearer token)
-- **Remote**: Use TLS client certificates or API keys
-- **RBAC**: Each tool should verify the caller has appropriate tenant permissions
-
-Example: A caller should not be able to `DescribeTenant` for a tenant they don't have access to.
-
----
-
-## Tool Usage Examples with Claude
-
-### Example 1: Schedule a Daily Data Pipeline
-
-```
-Claude: "Schedule a daily ETL pipeline that runs at 2 AM UTC"
-
-Tool Call:
-{
-  "method": "scheduleJob",
-  "params": {
-    "jobID": "daily-etl-2026-09-03",
-    "tenantID": "tenant-a",
-    "image": "gcr.io/myorg/etl:v1",
-    "triggerSource": "schedule/daily-2am-utc",
-    "ttl": 86400
-  }
-}
-
-Response:
-{
-  "jobID": "daily-etl-2026-09-03",
-  "status": "Pending",
-  "createdAt": "2026-09-03T10:30:45.123Z",
-  "message": "Job scheduled successfully"
-}
-
-Claude: "Daily ETL pipeline scheduled with job ID 'daily-etl-2026-09-03'. 
-It's currently in Pending state and will start when the trigger fires."
-```
-
-### Example 2: Check Running Jobs
-
-```
-Claude: "What's the status of running jobs in tenant-a?"
-
-Tool Call 1:
-{
-  "method": "listJobs",
-  "params": {
-    "tenantID": "tenant-a",
-    "filter": { "phase": "Running" },
-    "limit": 25
-  }
-}
-
-Response:
-{
-  "tenantID": "tenant-a",
-  "totalCount": 3,
-  "returnedCount": 3,
-  "jobs": [
-    {
-      "jobID": "job1",
-      "phase": "Running",
-      "activeAgents": 2,
-      "createdAt": "2026-09-03T10:00:00Z",
-      "startedAt": "2026-09-03T10:05:00Z"
-    }
-  ]
-}
-
-Tool Call 2 (for details):
-{
-  "method": "getJobStatus",
-  "params": { "jobID": "job1" }
-}
-
-Claude: "There are 3 running jobs in tenant-a:
-1. job1 - Running with 2 active agents since 10:05 UTC"
-```
-
-### Example 3: Cancel a Long-Running Job
-
-```
-Claude: "The job 'transform-2026-09-03' seems to be stuck. Cancel it."
-
-Tool Call:
-{
-  "method": "cancelJob",
-  "params": {
-    "jobID": "transform-2026-09-03",
-    "reason": "Job appeared stuck, user requested cancellation"
-  }
-}
-
-Response:
-{
-  "jobID": "transform-2026-09-03",
-  "status": "Terminating",
-  "message": "Job cancellation initiated",
-  "previousPhase": "Running"
-}
-
-Claude: "Cancellation initiated for job 'transform-2026-09-03'. 
-The job is now in Terminating state and will be cleaned up shortly."
+kubectl get tenant tenant-a -o yaml
 ```
 
 ---
 
-## Rate Limiting & Quotas
+## Working with Jobs
 
-The MCP server should enforce reasonable limits:
+The commands use the tenant `tenant-a` and the default namespace.
 
-### Suggested Defaults
+### Check that the Pod is yours
 
-- **Per-tenant job creation rate**: 10 jobs/second
-- **Per-client request rate**: 100 requests/second
-- **Concurrent jobs per tenant**: 1000
-- **Maximum job lifetime**: 30 days (jobs auto-deleted after)
+Right after you schedule a job, note the UID of its Pod:
 
-### Rate Limit Response
-
-```json
-{
-  "error": "rate_limit_exceeded",
-  "message": "Exceeded 10 jobs/second for tenant",
-  "retryAfter": 5
-}
+```bash
+kubectl get pod muto-tenant-a-worker -n default -o jsonpath='{.metadata.uid}'
 ```
 
-HTTP Status: 429 Too Many Requests
+Run the command again before you cancel the job or delete the Pod:
 
----
+- **Same UID**: it is your job's Pod.
+- **`NotFound`**: the Pod is gone. There is nothing to cancel.
+- **Another UID**: the Pod belongs to another job, which may be running. Don't cancel yours, and ask whoever else uses the tenant.
 
-## Versioning
+### Read the output
 
-**Current MCP Tool Version**: v1
+No tool returns logs. Read them before you cancel the job or delete its Pod:
 
-Breaking changes will follow semantic versioning:
-- v1.x.y: Backward compatible additions
-- v2: Breaking changes (will support both v1 and v2 during transition)
+```bash
+kubectl logs muto-tenant-a-worker -n default
+```
+
+### Run the next job
+
+1. Wait until `get_job_status` returns `Succeeded` or `Failed`, and read the output.
+2. [Check that the Pod is yours](#check-that-the-pod-is-yours), then remove it with `cancel_job`. If the server was restarted since and no longer knows the job, delete the Pod yourself. **This stops the agent if it is still running**, so only do it if the UID is the one you noted, or you are sure that nobody else needs the Pod:
+
+    ```bash
+    kubectl delete pod muto-tenant-a-worker -n default
+    ```
+
+3. Call `schedule_agent_job` with a new `job_id`. If it fails with `already exists`, the old Pod may still be stopping: try again after 30 seconds. If it still fails, check the UID; someone else may have started an agent for the tenant.
+
+### Find the Pods
+
+Pods of `AgentJob`s can have the same tenant and role, but they also have the label `muto.io/job`:
+
+```bash
+kubectl get pods -n default -l 'muto.io/tenant=tenant-a,muto.io/role=worker,!muto.io/job'
+```
 
 ---
 
 ## Related Documentation
 
-- **[Usage: Scheduling Agent Jobs](../usage/scheduling-agent-jobs.md)** - Practical job creation patterns
-- **[Message API](./message-api.md)** - Inter-agent messaging details
-- **[CRD Types](./crd-types.md)** - Complete CRD field reference
-
----
-
-**Tool Version**: v1  
-**MCP Protocol Version**: 1.0+
+- [Scheduling Agent Jobs](../usage/scheduling-agent-jobs.md) - jobs run by the operator
+- [CRD Types](./crd-types.md) - every field of `Tenant`, `AgentJob` and `AgentFleet`
+- [Message API](./message-api.md) - topics and what agents receive

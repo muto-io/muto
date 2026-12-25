@@ -1,52 +1,37 @@
 # Frequently Asked Questions (FAQs)
 
-Common questions about running, updating, and troubleshooting Muto in production.
+Common questions about running, updating, and troubleshooting Muto.
 
 ## General Questions
 
 ### What is Muto?
 
-Muto is a Kubernetes-native agent scheduler and orchestrator for multi-agent AI workloads. It provides unified support for both Kubernetes and CloudFoundry platforms with features like multi-tenancy, message-based coordination, and built-in observability.
+Muto is a Kubernetes-native agent scheduler and orchestrator for multi-agent AI workloads. It starts agents as Pods on Kubernetes or as tasks on CloudFoundry, groups them into jobs and tenants, and reports their status and metrics.
 
 See: [Getting Started Overview](../getting-started/overview.md)
 
 ### Is Muto production-ready?
 
-Yes. Muto has been tested for production use with:
-- Multi-tenant SaaS deployments
-- Enterprise CloudFoundry environments
-- Kubernetes clusters with 100+ nodes
-- Throughput > 10,000 jobs/day
+Muto is young: there is no release yet, and its API version is `v1alpha1`, which may change incompatibly. Before you use it in production:
 
-However, as with any new system, we recommend:
-1. Thorough testing in staging
-2. Gradual rollout starting with non-critical jobs
-3. Backup and disaster recovery procedures
+1. Read the known problems with [deleting Tenants](../api-reference/crd-types.md#deletion) and with [A2A gateways](../configuration/multi-tenant-setup.md#a2a-gateway)
+2. Pin the operator image to a commit, see [Image](../deployment/kubernetes/helm-chart.md#image)
+3. Test your workload in a staging environment
+4. Go through the [Production Checklist](../deployment/production-checklist.md)
 
 ### What Kubernetes versions are supported?
 
-Muto requires **Kubernetes 1.24+** (released May 2022). We test against:
-- 1.24, 1.25, 1.26, 1.27 (stable)
-- 1.28 (latest)
-
-**Note:** Older versions may work but are not officially supported.
+**Kubernetes 1.24 or later.** The integration tests run against version 1.27.
 
 ### What about CloudFoundry?
 
-Muto supports **CloudFoundry API v2** and later, tested on:
-- Cloud Foundry 8.x - 14.x
-- TAS (Tanzu Application Service)
-- Derived distributions (SAP, Orange, etc.)
+The operator uses the CloudFoundry **API v3**. The tests in CI run against [CF on kind](https://github.com/cloudfoundry/k8s-deployment) and a mock server.
 
 ### Can I run Muto without Kubernetes?
 
-Yes, but with limitations. Muto can run on CloudFoundry standalone, but features like CRDs and RBAC are Kubernetes-specific. Most features work identically:
-- Agent scheduling and execution
-- Multi-tenancy
-- Message-based coordination
-- Metrics and logging
+No. The agents can run on CloudFoundry only, but the operator keeps its Tenants and jobs as custom resources, so it always needs a Kubernetes API with Muto's CRDs. You create jobs with `kubectl` on both platforms.
 
-The MCP server and some admin tools require a container runtime.
+See: [CloudFoundry Platform Architecture](../architecture/cf.md)
 
 ---
 
@@ -54,53 +39,31 @@ The MCP server and some admin tools require a container runtime.
 
 ### How do I install Muto?
 
-Three options:
+On Kubernetes, with the Helm chart from a clone of the repository. There is no published chart yet:
 
-**Option 1: Helm (Kubernetes, recommended)**
 ```bash
-helm install muto-operator oci://ghcr.io/muto-io/charts/muto -n muto-system --create-namespace
+git clone https://github.com/muto-io/muto.git
+cd muto
+helm install muto-operator ./deploy/helm/muto -n muto-system --create-namespace
 ```
 
-**Option 2: kubectl apply (Kubernetes)**
-```bash
-kubectl apply -f https://releases.muto.io/install-latest.yaml
-```
-
-**Option 3: Cloud Foundry**
-```bash
-cf push muto-operator -f manifest.yml
-```
-
-See: [Kubernetes Installation](../deployment/kubernetes/install.md) or [CloudFoundry Installation](../deployment/cloudfoundry/install.md)
+See: [Kubernetes Installation](../deployment/kubernetes/install.md), or [Deploying Muto on Cloud Foundry](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md)
 
 ### Can I upgrade Muto in-place?
 
-Yes. Muto uses Kubernetes' standard rolling update mechanism. During upgrade:
-- Running jobs continue (reconciliation loop ensures completion)
-- New jobs are queued
-- No data loss
+Yes, with `helm upgrade` from an updated clone. Running agents continue during the upgrade, and jobs that you create meanwhile are started afterwards.
 
-```bash
-# Helm
-helm upgrade muto-operator oci://ghcr.io/muto-io/charts/muto -n muto-system
-
-# kubectl
-kubectl set image deployment/muto-operator \
-  operator=muto-operator:v0.2.0 -n muto-system
-```
+Follow [Upgrade Muto](../deployment/kubernetes/install.md#upgrade-muto): it has a check to make first, and you have to pass your `values.yaml` and an image tag. With the default tag `latest`, the upgrade doesn't replace the running image.
 
 ### What about backwards compatibility?
 
-Muto maintains backwards compatibility within minor versions:
-- v0.1 -> v0.1.5: Fully compatible, drop-in upgrade
-- v0.1 -> v0.2: May require manifest changes, documented in release notes
-- v1.0 -> v2.0: Breaking changes, migration guide provided
-
-Check release notes before upgrading major/minor versions.
+There are no guarantees for `v1alpha1`. Before you upgrade, read the [commits](https://github.com/muto-io/muto/commits/main) since your version, and try the upgrade on a test cluster.
 
 ### Can I run multiple Muto instances?
 
 Yes, as replicas of one operator on Kubernetes: set `replicaCount` in the Helm chart. Leader election lets one replica reconcile while the others stand by to take over.
+
+Don't install a second release in the same cluster. Every operator watches all namespaces, so both would work on the same jobs.
 
 ---
 
@@ -111,47 +74,39 @@ Yes, as replicas of one operator on Kubernetes: set `replicaCount` in the Helm c
 Create a Tenant resource per tenant:
 
 ```yaml
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
 kind: Tenant
 metadata:
   name: customer-a
 spec:
-  namespace: customer-a-workloads
-  isolationTier: dedicated  # or 'shared'
+  namespace: customer-a
+  isolationTier: shared
   messageBus:
     type: nats
-    topic_prefix: customer-a  # Ensures topic isolation
 ```
+
+The operator creates the namespace, and runs the tenant's jobs there. Quotas, network policies and access control are up to you.
 
 For complete setup: [Multi-Tenant Configuration](../configuration/multi-tenant-setup.md)
 
-### Can tenants share infrastructure?
+### How well are tenants isolated?
 
-Yes. Three isolation tiers:
+Each tenant has its own namespace, and nothing more: the operator doesn't create anything else to separate them. `isolationTier` is accepted but not acted on, so `dedicated` isolates no better than `shared`. Message bus topics aren't isolated either; Muto adds no prefix and checks no names.
 
-1. **Shared**: All tenants share namespace and message bus
-   - Lowest overhead, best for internal teams
-   - Less isolation
-   
-2. **Dedicated**: Each tenant gets separate namespace
-   - Good balance of isolation and resource efficiency
-   
-3. **Complete**: Separate cluster per tenant
-   - Maximum isolation, highest cost
-
-See: [Multi-Tenant Setup](../configuration/multi-tenant-setup.md)
+You can add the rest yourself, see [What You Still Have to Set Up](../configuration/multi-tenant-setup.md#what-you-still-have-to-set-up-yourself). For stronger isolation, use one cluster per tenant.
 
 ### How do I change configuration without restarting?
 
-You can't. The operator is configured through environment variables, which can't change inside a running container. `kubectl set env` updates the Deployment, which rolls out a new operator pod:
+You can't. The operator is configured through environment variables, which can't change inside a running container. Set them under `env` in your `values.yaml`, for example the log level:
 
-```bash
-kubectl set env deployment/muto-operator -n muto-system MUTO_NAMESPACE=muto-agents
+```yaml
+env:
+  MUTO_LOG_LEVEL: debug
 ```
 
-The log level isn't configurable yet (see [Monitoring and Observability](./monitoring-observability.md#logging)).
+Then [upgrade the release](../deployment/kubernetes/install.md#upgrade-muto), which replaces the operator's Pod. Running agents continue. A change made with `kubectl set env` works too, but is lost with the next upgrade.
 
-Check [Configuration Reference](../configuration/environment-variables.md) for each parameter.
+See: [Environment Variables](../configuration/environment-variables.md)
 
 ---
 
@@ -159,69 +114,48 @@ Check [Configuration Reference](../configuration/environment-variables.md) for e
 
 ### How do I monitor Muto?
 
-The operator currently provides:
+The operator provides:
 
 1. **Health probes**: `/healthz` and `/readyz` on port `8081`
 2. **Metrics**: controller-runtime's built-in Prometheus metrics (reconcile rate, errors, latency, work queues) plus custom `muto_*` job/reconcile metrics, at `:8080/metrics`
-3. **Logs**: structured JSON lines on stderr by default, configurable via `MUTO_LOG_FORMAT`/`MUTO_LOG_LEVEL`
-
-OpenTelemetry tracing is already in place and supported:
+3. **Logs**: structured JSON lines on stdout by default, configurable via `MUTO_LOG_FORMAT`/`MUTO_LOG_LEVEL`
+4. **Traces**: OpenTelemetry, off by default
 
 ```bash
-# View metrics
-kubectl port-forward -n muto-system deployment/muto-operator 8080:8080 &
-curl http://localhost:8080/metrics
-
 # View logs
 kubectl logs -n muto-system deployment/muto-operator
+
+# View metrics (stop the port-forward with Ctrl+C)
+kubectl port-forward -n muto-system deployment/muto-operator 8080:8080
+curl http://localhost:8080/metrics      # in another terminal
 ```
+
+The Helm chart can also install alert rules and a Grafana dashboard.
 
 See: [Monitoring and Observability](./monitoring-observability.md)
 
 ### What SLOs should I set?
 
-Common SLOs for production:
+That depends on your agents: Muto adds the start of a Pod and up to 5 seconds until it notices the end of a job. You can measure these with Muto's metrics:
 
-| SLI | Target | Alert Threshold |
-|-----|--------|-----------------|
-| Job success rate | 99.5% | < 99% |
-| Job latency (P95) | < 10s | > 15s |
-| Operator availability | 99.9% | < 99% |
-| Reconciliation errors | 0.1% | > 0.2% |
+| SLI | Metric |
+|-----|--------|
+| Job success rate | `muto_jobs_total` by `status` |
+| Job duration | `muto_job_duration_seconds` |
+| Reconciliation errors | `muto_reconciliations_total` by `result` |
+| Operator availability | `up` of the operator's scrape target |
 
-See: [Monitoring and Observability](./monitoring-observability.md)
+See: [Monitoring and Observability](./monitoring-observability.md#available-metrics)
 
 ### How do I scale for high throughput?
 
-1. **Raise operator resources**: Increase its CPU and memory requests and limits
-
-2. **Scale message bus**: Add brokers for Kafka
-   ```bash
-   kubectl scale statefulset kafka --replicas=5 -n kafka
-   ```
-
-3. **Increase cluster capacity**: Add nodes
-
-More operator replicas don't add throughput: only the leader reconciles, and its reconcile concurrency is fixed.
+Add nodes for more agents at the same time, and raise the operator's CPU limit if it is throttled. More operator replicas don't add throughput: only the leader reconciles, and its reconcile concurrency is fixed.
 
 See: [Performance Tuning](./performance-tuning.md)
 
 ### What about disaster recovery?
 
-Muto's state lives in Kubernetes etcd. Protect it:
-
-```bash
-# Automated daily backups
-velero schedule create muto-daily \
-  --schedule="0 2 * * *" \
-  --include-namespaces muto-system \
-  --ttl 720h
-```
-
-**RTO/RPO targets:**
-- etcd snapshot: RTO 5 min, RPO 1 hour
-- Message bus: RTO 15 min, RPO 5 min
-- Agent artifacts: Depends on external storage
+Muto's state is in its custom resources. Export them or use Velero, and keep your Helm values. Note that restoring an `AgentJob` runs it again.
 
 See: [Backup and Recovery](./backup-recovery.md)
 
@@ -229,86 +163,56 @@ See: [Backup and Recovery](./backup-recovery.md)
 
 ## Troubleshooting
 
-### Why are my jobs stuck in Pending?
+### Why don't my jobs start?
 
-Most common causes:
+It depends on the phase that `kubectl get agentjobs -A` shows:
 
-1. **Tenant not found**: Create the tenant
-   ```bash
-   kubectl apply -f tenant.yaml
-   ```
+- **No phase**: The Tenant doesn't exist, or the job isn't in the Tenant's `spec.namespace`. See [Job Has No Phase](./troubleshooting.md#job-has-no-phase)
+- **`Pending`**: An agent can't be created, for example because of a quota. See [Job Stays `Pending`](./troubleshooting.md#job-stays-pending)
+- **`Running`**, but the agent does nothing: Its Pod may be waiting for its image or a node. See [Job Stays `Running`](./troubleshooting.md#job-stays-running)
 
-2. **Invalid job spec**: Check for required fields
-   ```bash
-   kubectl describe agentjob <job-name>
-   ```
+The operator's log has the errors of the first two:
 
-3. **Resource quota exceeded**: Increase quota
-   ```bash
-   kubectl edit resourcequota -n <namespace>
-   ```
-
-4. **Scheduler not running**: Check operator logs
-   ```bash
-   kubectl logs -n muto-system deployment/muto-operator | grep scheduler
-   ```
-
-See: [Troubleshooting Guide](./troubleshooting.md)
+```bash
+kubectl logs -n muto-system deployment/muto-operator --tail=-1 | grep '"name":"<job-name>"'
+```
 
 ### How do I see job logs?
 
+They are the logs of the job's Pods, which are deleted with the job:
+
 ```bash
-# Real-time logs
-kubectl logs job/<job-name>-<agent-name> -f
+# All agents of a job
+kubectl logs -n <tenant-namespace> -l muto.io/job=<job-name> --prefix --tail=-1
 
-# From completed pod
-kubectl logs <pod-name>
-
-# Search for errors
-kubectl logs <pod-name> | grep -i error
-
-# With timestamps
-kubectl logs <pod-name> --timestamps=true
+# Follow one agent
+kubectl logs -n <tenant-namespace> <job-name>-<role> --follow
 ```
 
-### What if a job timeout is too short?
+### Can I set a timeout for a job?
 
-Increase and retry:
+Not in the `AgentJob`; it has no such field. [Limit the run time in the agent](../usage/scheduling-agent-jobs.md#timeouts).
+
+To stop a job now, delete it. This also deletes its Pods and their logs:
 
 ```bash
-# Edit timeout
-kubectl patch agentjob <job-name> --type=merge \
-  -p '{"spec":{"timeout":"600s"}}'
-
-# Or delete and recreate with longer timeout
-kubectl delete agentjob <job-name>
-# Update job.yaml with new timeout
-kubectl apply -f job.yaml
+kubectl delete agentjob <job-name> -n <tenant-namespace>
 ```
 
 ### How do I debug agent issues?
 
-1. Check agent logs
-   ```bash
-   kubectl logs <pod-name>
-   ```
+```bash
+# Events, image, exit code
+kubectl describe pod <pod-name> -n <tenant-namespace>
 
-2. Exec into pod
-   ```bash
-   kubectl exec -it <pod-name> -- /bin/sh
-   ```
+# Environment variables that Muto set
+kubectl set env pod/<pod-name> -n <tenant-namespace> --list
 
-3. Check environment variables
-   ```bash
-   kubectl set env pod/<pod-name> --list
-   ```
+# Shell in a running agent, if its image has one
+kubectl exec -it <pod-name> -n <tenant-namespace> -- /bin/sh
+```
 
-4. Check mounted volumes
-   ```bash
-   kubectl describe pod <pod-name>
-   ```
-
-See: [Troubleshooting Guide](./troubleshooting.md)
+See: [Troubleshooting Guide](./troubleshooting.md#job-fails)
 
 ---
 
@@ -318,34 +222,19 @@ See: [Troubleshooting Guide](./troubleshooting.md)
 
 There are no published benchmarks, and reconcile concurrency is fixed. Load test with your own workload; see [Load Testing](./performance-tuning.md#load-testing).
 
-Limits come from:
-- Operator CPU/memory
-- Kubernetes API server
-- etcd write rate
-- Message bus capacity
-
 ### What if the operator is using too much CPU?
 
-Reconcile intervals and concurrency are fixed, so there is no setting that lowers CPU usage. If the operator is throttled, raise its CPU limit:
+Reconcile intervals and concurrency are fixed, so there is no setting that lowers CPU usage. If the operator is throttled, raise `resources.limits.cpu` in your Helm values.
 
-```bash
-kubectl edit deployment muto-operator -n muto-system
-# Change spec.template.spec.containers[0].resources.limits.cpu
-```
-
-See: [Performance Tuning](./performance-tuning.md)
+See: [Operator Resources](./performance-tuning.md#operator-resources)
 
 ### Can I use Muto with a custom message bus?
 
-Yes. Muto supports pluggable message bus implementations:
+Yes, any. Muto doesn't connect to a message bus: you run one, and your agents connect to it with a client library of your choice. Muto only passes them a topic name.
 
-1. **NATS** (included, simple)
-2. **Kafka** (included, enterprise)
-3. **Custom** (implement interface)
+`messageBus.type` of a Tenant accepts `nats`, `kafka` and `a2a` only. For another bus, set it to `nats`; the value has no effect.
 
-To use a custom message bus, implement the message bus interface and register it with the operator. The interface requires Publish and Subscribe operations.
-
-See: [Message Bus Setup](../configuration/message-bus-setup.md) for implementation details
+See: [Message Bus Setup](../configuration/message-bus-setup.md)
 
 ---
 
@@ -353,54 +242,51 @@ See: [Message Bus Setup](../configuration/message-bus-setup.md) for implementati
 
 ### How do I integrate with Claude?
 
-Muto has an MCP (Model Context Protocol) server:
+Muto has an MCP (Model Context Protocol) server. It talks over standard input and output, so the client starts it. For Claude Code, from a clone of the repository:
 
 ```bash
-# Start MCP server
-./bin/muto-mcp --port 3000
-
-# Claude can then:
-# - Schedule jobs
-# - Query job status
-# - Cancel running jobs
-# - List tenants
+make build
+claude mcp add --scope user muto -- "$PWD/bin/muto-mcp"
 ```
+
+Claude can then start an agent, query its status, cancel it, and list a tenant's running agents. This works on Kubernetes only, with one agent per tenant at a time.
 
 See: [MCP Tools](../api-reference/mcp-tools.md)
 
 ### Can I use Muto via REST API?
 
-Not directly. Muto uses:
-- **Kubernetes API** (kubectl, client libraries)
-- **CloudFoundry API** (cf CLI)
-- **MCP Protocol** (Claude, LLM integration)
-
-For REST, wrap Muto with a custom REST gateway or use the MCP HTTP bridge.
+Muto has no REST API of its own. Its resources are part of the Kubernetes API, which is one: use it with `kubectl`, a client library, or HTTP.
 
 ### Can I schedule jobs programmatically?
 
-Yes, via Kubernetes client libraries:
+Yes, with a Kubernetes client library. In Python, from a Pod whose ServiceAccount may create `agentjobs.muto.io` in the tenant's namespace:
 
 ```python
 from kubernetes import client, config
 
-config.load_incluster_config()
+config.load_incluster_config()  # outside the cluster: config.load_kube_config()
 api = client.CustomObjectsApi()
 
 job = {
-    "apiVersion": "muto.io/v1",
+    "apiVersion": "muto.io/v1alpha1",
     "kind": "AgentJob",
     "metadata": {"name": "my-job"},
     "spec": {
-        "tenant": "default",
-        "agents": [{"name": "processor", "image": "myimage:v1"}]
-    }
+        "tenantRef": "customer-a",
+        "trigger": {"type": "manual"},
+        "agents": [{"role": "processor", "image": "registry.example.com/processor:v1"}],
+    },
 }
 
-api.create_namespaced_custom_object("muto.io", "v1", "default", "agentjobs", job)
+# The namespace must be the Tenant's spec.namespace
+api.create_namespaced_custom_object("muto.io", "v1alpha1", "customer-a", "agentjobs", job)
 ```
 
 See: [CRD Types](../api-reference/crd-types.md)
+
+### Can I run jobs on a schedule?
+
+Not with Muto alone. `trigger.type: cron` and `event` are accepted but not acted on: such a job starts right away, once. Create the job from a scheduler you already have, such as a Kubernetes `CronJob` or your CI system.
 
 ---
 
@@ -408,60 +294,54 @@ See: [CRD Types](../api-reference/crd-types.md)
 
 ### How do I migrate from another orchestrator?
 
-General steps:
-
-1. **Install Muto** in parallel with existing system
-2. **Convert jobs** to AgentJob CRDs
+1. **Install Muto** in parallel with the existing system
+2. **Convert jobs** to `AgentJob` resources
 3. **Test** with a subset of jobs
-4. **Gradual migration** of traffic to Muto
-5. **Deprecate** old system
+4. **Move the rest** step by step
 
-Example conversion:
+An `AgentJob` can't set environment variables, arguments or volumes, so these have to move into the image. For example, this Docker Compose service:
+
 ```yaml
-# Old format (Docker Compose)
 services:
   agent:
     image: myorg/agent:v1
     environment:
-      INPUT: /data/input.json
+      INPUT: s3://my-bucket/input.json
+```
 
-# New format (Muto AgentJob)
-apiVersion: muto.io/v1
+becomes an image with the setting built in:
+
+```dockerfile
+FROM myorg/agent:v1
+ENV INPUT=s3://my-bucket/input.json
+```
+
+and a job that uses it:
+
+```yaml
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
   name: my-agent
+  namespace: customer-a
 spec:
+  tenantRef: customer-a
+  trigger:
+    type: manual
   agents:
-  - name: processor
-    image: myorg/agent:v1
-    env:
-    - name: INPUT
-      value: /data/input.json
+    - role: processor
+      image: myorg/agent-my-input:v1
 ```
+
+Don't build credentials into images. See [What a Job Can't Set](../usage/scheduling-agent-jobs.md#what-a-job-cant-set).
 
 ### Is there a data migration tool?
 
-Not built-in. For specific migrations, contact support or write a custom migration script.
-
-Example:
-```bash
-# Export old system data
-old-system export --format=json > jobs.json
-
-# Transform and import to Muto
-python3 migrate.py < jobs.json | kubectl apply -f -
-```
+No.
 
 ### Can I run Muto alongside my existing scheduler?
 
-Yes, in parallel. Both can coexist:
-
-1. Install Muto without changing existing system
-2. Route new jobs to Muto
-3. Keep old system for existing workloads
-4. Gradually migrate as confidence grows
-
-Use labels to distinguish: `scheduler: muto` vs `scheduler: old`
+Yes. The operator only acts on Muto's own resources and the Pods it created for them.
 
 ---
 
@@ -469,65 +349,29 @@ Use labels to distinguish: `scheduler: muto` vs `scheduler: old`
 
 ### Where can I get help?
 
-1. **Documentation**: Read relevant guide pages
-2. **GitHub Issues**: Report bugs or ask questions
-4. **Email**: support@muto.io
+In the documentation, and with [GitHub Issues](https://github.com/muto-io/muto/issues) for bugs and questions.
 
 ### How do I report a bug?
 
-1. Check [Troubleshooting Guide](./troubleshooting.md)
-2. Collect diagnostics:
-   ```bash
-   kubectl describe agentjob <job-name>
-   kubectl logs -n muto-system deployment/muto-operator > operator.log
-   kubectl top pods -n muto-system
-   ```
-3. Open GitHub issue with:
-   - Expected vs. actual behavior
-   - Steps to reproduce
-   - Logs and diagnostics
-   - Environment (K8s version, Muto version)
+Collect the information listed in [Getting Help](./troubleshooting.md#getting-help), remove confidential data, and open an issue with:
+
+- Expected vs. actual behavior
+- Steps to reproduce
+- Logs and diagnostics
+- Environment (Kubernetes version, operator image)
 
 ### How do I contribute?
 
 See: [Contributing Guide](../development/contributing.md)
 
-Process:
-1. Fork repository
-2. Create feature branch
-3. Write tests
-4. Submit pull request
-5. Maintainers review and merge
+### What versions are supported?
 
----
-
-## Version-Specific Questions
-
-### I'm on version 0.1.x, should I upgrade?
-
-Yes. Newer versions include:
-- Bug fixes
-- Performance improvements
-- New features
-- Security patches
-
-Check [Release Notes](https://github.com/muto-io/muto/releases) for breaking changes.
-
-### What versions are still supported?
-
-Muto follows semantic versioning:
-- v0.x.x: Beta, limited support (upgrade recommended)
-- v1.0+: Stable, 12+ months support per major version
-
-### How long is support provided?
-
-- v1.x: 12 months after v2.0 release
-- v2.x: 12 months after v3.0 release
-- Latest: Always supported
+There is no release yet, so there are no supported version ranges. Fixes go to the `main` branch. Each commit there is published as an image tagged `sha-<short commit>`.
 
 ---
 
 **See Also:**
+
 - [Troubleshooting Guide](./troubleshooting.md) - Detailed solutions
 - [Monitoring](./monitoring-observability.md) - Observability setup
 - [Performance Tuning](./performance-tuning.md) - Optimization

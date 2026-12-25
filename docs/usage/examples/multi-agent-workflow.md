@@ -5,629 +5,449 @@ A realistic example of a complex data processing workflow with multiple coordina
 ## Scenario
 
 Build a data pipeline that:
-1. **Extracts** data from multiple sources
+1. **Extracts** data from a database
 2. **Validates** the extracted data
 3. **Transforms** it into a standard format (parallel processing)
-4. **Aggregates** results and publishes to storage
+4. **Aggregates** the results and publishes them to storage
 
 This is a common pattern for ETL (Extract, Transform, Load) operations.
 
 ## Architecture
 
+All agents of an `AgentJob` start together, and Muto doesn't order them. The stages depend on each other, so each one is a job of its own, and a script submits the next job when the previous one has succeeded. Agents don't share a filesystem, so they exchange data through object storage.
+
 ```
-Sources (S3, Database, API)
-    │
-    ▼
-┌─────────────────┐
-│    Extractor    │
-│  (reads data)   │
-└────────┬────────┘
-         │ Output: /tmp/extracted.json
-         ▼
-┌─────────────────┐
-│   Validator     │
-│ (checks format) │
-└────────┬────────┘
-         │ Output: /tmp/validated.json
-         │
-         ├──────────────────────────────────┐
-         │   (fan-out to parallel workers)  │
-         │                                  │
-         ▼                                  ▼
-    ┌────────────┐                  ┌────────────┐
-    │ Transformer│                  │ Transformer│
-    │  (Process) │                  │  (Process) │
-    └─────┬──────┘                  └──────┬─────┘
-          │ /tmp/transform-0.json          │ /tmp/transform-1.json
-          │                                │
-          └────────────────┬───────────────┘
-                           │ (fan-in)
-                           ▼
-                  ┌─────────────────┐
-                  │   Aggregator    │
-                  │  (combine data) │
-                  └────────┬────────┘
-                           │
-                           ▼
-                   S3://results/output.json
+run-pipeline.sh            Agents                    s3://company-data/runs/<run>/
+
+Job extract ──────► ┌─────────────────┐
+                    │    extractor    │ ──────────► extracted.json
+                    └─────────────────┘
+Job validate ─────► ┌─────────────────┐
+                    │    validator    │ ──────────► validated.json
+                    └─────────────────┘
+Job transform ────► ┌───────────────┐ ┌───────────────┐
+                    │ transformer-0 │ │ transformer-1 │
+                    └───────────────┘ └───────────────┘
+                            │                 └────► transformed-1.json
+                            └──────────────────────► transformed-0.json
+Job aggregate ────► ┌─────────────────┐
+                    │   aggregator    │ ──────────► output.parquet
+                    └─────────────────┘
 ```
 
-## Complete Job Definition
+The programs `/app/extract`, `/app/validate`, `/app/transform` and `/app/aggregate`, the image name and the bucket are placeholders for your own. Everything else is complete.
 
-Save this as `data-pipeline.yaml`:
+## Step 1: Prepare the Tenant
+
+You need a cluster with a running Muto operator, see the [Installation Guide](../../deployment/kubernetes/install.md). On your machine you need `kubectl` (a recent version, such as 1.31), Docker, `jq`, and the AWS CLI (`aws`) with access to the bucket.
+
+### Create the Tenant
+
+Save this as `tenant.yaml`:
 
 ```yaml
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
+kind: Tenant
+metadata:
+  name: acme-corp
+spec:
+  namespace: acme-corp
+  isolationTier: shared
+  messageBus:
+    type: nats      # required, but this example uses no message bus
+```
+
+The operator creates the namespace:
+
+```bash
+kubectl apply -f tenant.yaml
+kubectl wait tenant/acme-corp --for=jsonpath='{.status.ready}'=true --timeout=60s
+```
+
+### Allow the Agents to Read the Database Password
+
+A job can't pass secrets to its agents. They run as the namespace's `default` ServiceAccount, so allow that to read one Secret:
+
+```bash
+kubectl create secret generic db-credentials -n acme-corp \
+  --from-literal=username=analytics_user \
+  --from-literal=password=secure-password
+
+kubectl create role read-db-credentials -n acme-corp \
+  --verb=get --resource=secrets --resource-name=db-credentials
+kubectl create rolebinding read-db-credentials -n acme-corp \
+  --role=read-db-credentials --serviceaccount=acme-corp:default
+```
+
+The agents also need access to the bucket. Use the identity integration of your cloud for the same ServiceAccount, such as IAM roles for service accounts on EKS.
+
+### Set Default Resources
+
+Requests and limits apply to all agents in the namespace. Save this as `limits.yaml`, and create it with `kubectl apply -f limits.yaml`:
+
+```yaml
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: agent-defaults
+  namespace: acme-corp
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: "1"
+        memory: "2Gi"
+      default:
+        cpu: "4"
+        memory: "2Gi"
+```
+
+## Step 2: Build the Agent Image
+
+A job can't set arguments or environment variables either. One image serves all stages: its entrypoint looks at the variables that Muto sets. Save this as `entrypoint.sh`:
+
+```sh
+#!/bin/sh
+set -eu
+
+# The job is named <stage>-<run>, so all jobs of a run find the same data
+run="${MUTO_JOB_ID##*-}"
+data="s3://company-data/runs/$run"
+
+case "$MUTO_ROLE" in
+  extractor)
+    # Read the database credentials through the Kubernetes API
+    sa=/var/run/secrets/kubernetes.io/serviceaccount
+    secret=$(curl -sSf --cacert "$sa/ca.crt" \
+      -H "Authorization: Bearer $(cat "$sa/token")" \
+      "https://kubernetes.default.svc/api/v1/namespaces/$(cat "$sa/namespace")/secrets/db-credentials")
+    DB_USER=$(printf '%s' "$secret" | jq -r '.data.username | @base64d')
+    DB_PASSWORD=$(printf '%s' "$secret" | jq -r '.data.password | @base64d')
+    export DB_USER DB_PASSWORD
+    exec timeout 30m /app/extract --output "$data/extracted.json"
+    ;;
+  validator)
+    exec timeout 15m /app/validate \
+      --input "$data/extracted.json" --output "$data/validated.json"
+    ;;
+  transformer)
+    # The Pod name ends in the agent's index: 0 or 1
+    index="${HOSTNAME##*-}"
+    exec timeout 45m /app/transform --part "$index" --parts 2 \
+      --input "$data/validated.json" --output "$data/transformed-$index.json"
+    ;;
+  aggregator)
+    exec timeout 20m /app/aggregate \
+      --input "$data/transformed-0.json" --input "$data/transformed-1.json" \
+      --output "$data/output.parquet"
+    ;;
+  *)
+    echo "unknown role: $MUTO_ROLE" >&2
+    exit 1
+    ;;
+esac
+```
+
+And this as `Dockerfile`, with your programs in the directory `app`:
+
+```dockerfile
+FROM debian:12-slim
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl jq \
+  && rm -rf /var/lib/apt/lists/*
+COPY app/ /app/
+COPY entrypoint.sh /entrypoint.sh
+ENTRYPOINT ["sh", "/entrypoint.sh"]
+```
+
+```bash
+docker build -t registry.example.com/data-pipeline:v1.0.0 .
+docker push registry.example.com/data-pipeline:v1.0.0
+```
+
+If the registry needs a login, add a pull secret to the `default` ServiceAccount of `acme-corp`, because a job can't name one:
+
+```bash
+kubectl create secret docker-registry my-registry -n acme-corp \
+  --docker-server=registry.example.com --docker-username=<username> --docker-password=<password>
+kubectl patch serviceaccount default -n acme-corp \
+  -p '{"imagePullSecrets":[{"name":"my-registry"}]}'
+```
+
+## Step 3: Define the Jobs
+
+One file per stage. The script in the next step replaces `RUN_ID`, so that each run creates new jobs.
+
+`extract.yaml`:
+
+```yaml
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
-  name: data-pipeline-daily
-  namespace: production
+  name: extract-RUN_ID
+  namespace: acme-corp
   labels:
     app: data-pipeline
-    schedule: daily
-  annotations:
-    description: "Daily ETL data pipeline"
+    run: run-RUN_ID
 spec:
-  # Job configuration
-  tenant: acme-corp
-  priority: 75
-  timeout: 2h
-  activeDeadlineSeconds: 7200
-  ttlSecondsAfterFinished: 86400    # Keep job for 1 day
-  
-  # Resource requests
-  retryPolicy:
-    maxRetries: 2
-    backoffSeconds: 30
-    backoffMultiplier: 2.0
-    maxBackoffSeconds: 300
-  
-  # Stage 1: Extract data from sources
+  tenantRef: acme-corp
+  trigger:
+    type: manual
   agents:
-    - name: extractor
-      image: myorg/data-extractor:v2.1.0
-      timeout: 30m
-      
-      resources:
-        requests:
-          cpu: "500m"
-          memory: "512Mi"
-        limits:
-          cpu: "2"
-          memory: "2Gi"
-      
-      env:
-        # Data sources
-        - name: S3_BUCKET
-          value: "s3://company-data/raw"
-        - name: DB_HOST
-          value: "postgres.production.svc.cluster.local"
-        - name: DB_NAME
-          value: "analytics"
-        - name: DB_USER
-          valueFrom:
-            secretKeyRef:
-              name: db-credentials
-              key: username
-        - name: DB_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: db-credentials
-              key: password
-        
-        # Output
-        - name: OUTPUT_FILE
-          value: "/tmp/extracted.json"
-        - name: LOG_LEVEL
-          value: "info"
-      
-      # Health checks
-      livenessProbe:
-        httpGet:
-          path: /health
-          port: 8080
-        initialDelaySeconds: 10
-        periodSeconds: 30
-        timeoutSeconds: 5
-      
-      readinessProbe:
-        httpGet:
-          path: /ready
-          port: 8080
-        initialDelaySeconds: 5
-        periodSeconds: 10
-    
-    # Stage 2: Validate extracted data
-    - name: validator
-      image: myorg/data-validator:v1.3.0
-      timeout: 15m
-      
-      dependsOn:
-        - extractor       # Wait for extractor to complete
-      
-      resources:
-        requests:
-          cpu: "250m"
-          memory: "256Mi"
-        limits:
-          cpu: "1"
-          memory: "1Gi"
-      
-      env:
-        - name: INPUT_FILE
-          value: "/tmp/extracted.json"
-        - name: OUTPUT_FILE
-          value: "/tmp/validated.json"
-        - name: SCHEMA_URL
-          value: "s3://company-data/schemas/input-schema.json"
-        - name: STRICT_MODE
-          value: "true"
-        - name: LOG_LEVEL
-          value: "info"
-      
-      retryPolicy:
-        maxRetries: 1     # Validations are strict, minimal retries
-    
-    # Stage 3a: Transform using processor 1
-    - name: transformer-1
-      image: myorg/data-transformer:v1.5.0
-      timeout: 45m
-      
-      dependsOn:
-        - validator       # Wait for validator
-      
-      resources:
-        requests:
-          cpu: "1"
-          memory: "1Gi"
-        limits:
-          cpu: "4"
-          memory: "4Gi"
-      
-      env:
-        - name: INPUT_FILE
-          value: "/tmp/validated.json"
-        - name: OUTPUT_FILE
-          value: "/tmp/transform-0.json"
-        - name: WORKER_ID
-          value: "0"
-        - name: TOTAL_WORKERS
-          value: "2"
-        - name: TRANSFORM_RULES_URL
-          value: "s3://company-data/rules/transform-rules.yaml"
-        - name: LOG_LEVEL
-          value: "info"
-    
-    # Stage 3b: Transform using processor 2
-    - name: transformer-2
-      image: myorg/data-transformer:v1.5.0
-      timeout: 45m
-      
-      dependsOn:
-        - validator       # Wait for validator
-      
-      resources:
-        requests:
-          cpu: "1"
-          memory: "1Gi"
-        limits:
-          cpu: "4"
-          memory: "4Gi"
-      
-      env:
-        - name: INPUT_FILE
-          value: "/tmp/validated.json"
-        - name: OUTPUT_FILE
-          value: "/tmp/transform-1.json"
-        - name: WORKER_ID
-          value: "1"
-        - name: TOTAL_WORKERS
-          value: "2"
-        - name: TRANSFORM_RULES_URL
-          value: "s3://company-data/rules/transform-rules.yaml"
-        - name: LOG_LEVEL
-          value: "info"
-    
-    # Stage 4: Aggregate results
-    - name: aggregator
-      image: myorg/data-aggregator:v2.0.0
-      timeout: 20m
-      
-      dependsOn:
-        - transformer-1   # Wait for both transformers
-        - transformer-2
-      
-      resources:
-        requests:
-          cpu: "500m"
-          memory: "512Mi"
-        limits:
-          cpu: "2"
-          memory: "2Gi"
-      
-      env:
-        - name: INPUT_FILES
-          value: "/tmp/transform-0.json,/tmp/transform-1.json"
-        - name: OUTPUT_FILE
-          value: "/tmp/aggregated.json"
-        - name: S3_OUTPUT_BUCKET
-          value: "s3://company-data/processed"
-        - name: OUTPUT_FORMAT
-          value: "parquet"
-        - name: LOG_LEVEL
-          value: "info"
-      
-      # Run notification on completion
-      command:
-        - /bin/sh
-        - -c
-        - |
-          # Run aggregation
-          /app/aggregate.sh
-          STATUS=$?
-          
-          # Notify on completion
-          if [ $STATUS -eq 0 ]; then
-            curl -X POST http://monitoring/webhook \
-              -H "Content-Type: application/json" \
-              -d '{"job":"data-pipeline-daily","status":"success"}'
-          else
-            curl -X POST http://monitoring/webhook \
-              -H "Content-Type: application/json" \
-              -d '{"job":"data-pipeline-daily","status":"failed"}'
-          fi
-          
-          exit $STATUS
+    - role: extractor
+      image: registry.example.com/data-pipeline:v1.0.0
+  ttlAfterCompletion: 86400    # Keep the job and its logs for 1 day
 ```
 
-## Execution Walkthrough
+`validate.yaml`:
 
-### Step 1: Create the Job
-
-```bash
-kubectl apply -f data-pipeline.yaml
+```yaml
+apiVersion: muto.io/v1alpha1
+kind: AgentJob
+metadata:
+  name: validate-RUN_ID
+  namespace: acme-corp
+  labels:
+    app: data-pipeline
+    run: run-RUN_ID
+spec:
+  tenantRef: acme-corp
+  trigger:
+    type: manual
+  agents:
+    - role: validator
+      image: registry.example.com/data-pipeline:v1.0.0
+  ttlAfterCompletion: 86400
 ```
 
-### Step 2: Monitor Extraction (Stage 1)
+`transform.yaml` starts two agents, which run in parallel:
 
-```bash
-# Watch extractor run
-kubectl get agentjob data-pipeline-daily -o json | \
-  jq '.status.agents[] | select(.name == "extractor")'
-
-# Follow logs
-kubectl logs agentjob/data-pipeline-daily --container=extractor --follow
+```yaml
+apiVersion: muto.io/v1alpha1
+kind: AgentJob
+metadata:
+  name: transform-RUN_ID
+  namespace: acme-corp
+  labels:
+    app: data-pipeline
+    run: run-RUN_ID
+spec:
+  tenantRef: acme-corp
+  trigger:
+    type: manual
+  agents:
+    - role: transformer
+      image: registry.example.com/data-pipeline:v1.0.0
+      maxReplicas: 2           # Same number as --parts in entrypoint.sh
+  ttlAfterCompletion: 86400
 ```
 
-Expected behavior:
-- Reads from S3 bucket and database
-- Generates `/tmp/extracted.json` with combined data
-- Takes ~10-15 minutes
+`aggregate.yaml`:
 
-### Step 3: Monitor Validation (Stage 2)
-
-```bash
-# Watch validator after extractor completes
-kubectl get agentjob data-pipeline-daily --watch
-
-# Check validator logs
-kubectl logs agentjob/data-pipeline-daily --container=validator --follow
+```yaml
+apiVersion: muto.io/v1alpha1
+kind: AgentJob
+metadata:
+  name: aggregate-RUN_ID
+  namespace: acme-corp
+  labels:
+    app: data-pipeline
+    run: run-RUN_ID
+spec:
+  tenantRef: acme-corp
+  trigger:
+    type: manual
+  agents:
+    - role: aggregator
+      image: registry.example.com/data-pipeline:v1.0.0
+  ttlAfterCompletion: 86400
 ```
 
-Expected behavior:
-- Waits for extractor to complete
-- Validates data against schema
-- Generates `/tmp/validated.json`
-- Takes ~5-10 minutes
+## Step 4: Run the Pipeline
 
-### Step 4: Monitor Parallel Transformation (Stage 3)
+Save this as `run-pipeline.sh` next to the job files:
 
 ```bash
-# Watch both transformers run in parallel
-kubectl get agentjob data-pipeline-daily -o json | \
-  jq '.status.agents[] | select(.name | startswith("transformer"))'
+#!/usr/bin/env bash
+set -euo pipefail
 
-# Check transformer logs
-kubectl logs agentjob/data-pipeline-daily --container=transformer-1 --follow &
-kubectl logs agentjob/data-pipeline-daily --container=transformer-2 --follow
+# Without an argument, start a new run
+run=${1:-$(date +%Y%m%d%H%M%S)}
+echo "Run: $run"
+
+# Report the result, if WEBHOOK_URL is set
+notify() {
+  local status=$? result=success
+  [ "$status" -eq 0 ] || result=failed
+  if [ -n "${WEBHOOK_URL:-}" ]; then
+    curl -sS -X POST "$WEBHOOK_URL" -H "Content-Type: application/json" \
+      -d "{\"pipeline\":\"data-pipeline\",\"run\":\"$run\",\"status\":\"$result\"}" || true
+  fi
+}
+trap notify EXIT
+
+# Submit <stage>.yaml, unless the job exists, and wait until it has finished
+run_job() {
+  local job="$1-$run" phase
+  if ! kubectl get agentjob "$job" -n acme-corp > /dev/null 2>&1; then
+    sed "s/RUN_ID/$run/g" "$1.yaml" | kubectl create -f -
+  fi
+  kubectl wait "agentjob/$job" -n acme-corp \
+    --for=jsonpath='{.status.completedAt}' --timeout=2h
+  phase=$(kubectl get agentjob "$job" -n acme-corp -o jsonpath='{.status.phase}')
+  echo "$job: $phase"
+  [ "$phase" = Succeeded ]
+}
+
+run_job extract
+run_job validate
+run_job transform
+run_job aggregate
 ```
 
-Expected behavior:
-- Both transformers start immediately after validator completes
-- Process different partitions of validated data
-- Run in parallel (faster than sequential)
-- Each generates transform output file
-- Takes ~30-45 minutes each (in parallel)
-
-### Step 5: Monitor Aggregation (Stage 4)
-
 ```bash
-# Watch aggregator after transformers complete
-kubectl logs agentjob/data-pipeline-daily --container=aggregator --follow
+bash run-pipeline.sh
 ```
 
-Expected behavior:
-- Waits for both transformers to complete
-- Combines results
-- Publishes to S3
-- Sends webhook notification
-- Takes ~15-20 minutes
+The script stops at the first job that doesn't succeed. It needs a recent `kubectl`, such as 1.31, to wait for a field without giving a value. It has to keep running until the last stage, so start it from a CI system or another place that stays up. To run the pipeline daily, start it from a scheduler you already have.
 
-### Step 6: Verify Completion
+## Step 5: Follow the Run
+
+In another terminal, set `run` to the ID that the script printed:
 
 ```bash
-# Check final status
-kubectl get agentjob data-pipeline-daily
+run=20260903103045
 
-# Get detailed status
-kubectl describe agentjob data-pipeline-daily
+# The jobs of this run, as they are submitted (Ctrl+C to stop)
+kubectl get agentjobs -n acme-corp -l run=run-$run --watch
+```
 
-# Check all logs
-kubectl logs agentjob/data-pipeline-daily
+Once a stage has started, follow the logs of its agents:
 
-# Verify output in S3
-aws s3 ls s3://company-data/processed/
+```bash
+kubectl logs -n acme-corp extract-$run-extractor --follow
+kubectl logs -n acme-corp validate-$run-validator --follow
+
+# Both transformers
+kubectl logs -n acme-corp -l muto.io/job=transform-$run --prefix --follow
+
+kubectl logs -n acme-corp aggregate-$run-aggregator --follow
+```
+
+When the script has finished, the result is in the bucket:
+
+```bash
+aws s3 ls s3://company-data/runs/$run/
+aws s3 cp s3://company-data/runs/$run/output.parquet ./output.parquet
 ```
 
 ## Key Features Demonstrated
 
 ### 1. Dependencies
 
-Agents specify what they depend on:
-
-```yaml
-# Validator depends on extractor
-- name: validator
-  dependsOn:
-    - extractor
-
-# Both transformers depend on validator
-- name: transformer-1
-  dependsOn:
-    - validator
-```
+The order of the stages is in the script. A stage starts only after the previous job is `Succeeded`, which means that all its agents exited with code 0.
 
 ### 2. Parallel Execution
 
-Transformers run in parallel (they both depend on validator, not on each other):
+Both transformers belong to one job, so they start together, and each works out its part of the data from its Pod name. The aggregator starts when both have succeeded.
 
-```yaml
-# transformer-1 and transformer-2 both depend on validator
-# But not on each other, so they run simultaneously
-- name: transformer-1
-  dependsOn: [validator]
-- name: transformer-2
-  dependsOn: [validator]
-```
+### 3. Timeouts
 
-### 3. Resource Allocation
+Jobs have no timeout. `timeout` in the entrypoint stops a program that hangs, and the agent then counts as failed. The `--timeout` in the script covers what the entrypoint can't, such as a Pod that never starts; the job itself stays until you delete it.
 
-Each stage has appropriate resource requests:
+### 4. Repeating a Failed Stage
 
-```yaml
-# Extractor: light (reading, network-bound)
-resources:
-  requests:
-    cpu: "500m"
-    memory: "512Mi"
-
-# Transformer: heavy (CPU-bound processing)
-resources:
-  requests:
-    cpu: "1"
-    memory: "1Gi"
-  limits:
-    cpu: "4"
-    memory: "4Gi"
-```
-
-### 4. Timeouts
-
-Stage-specific timeouts prevent hanging:
-
-```yaml
-- name: extractor
-  timeout: 30m        # Reading data: 30 minutes
-
-- name: transformer-1
-  timeout: 45m        # Heavy processing: 45 minutes
-```
-
-### 5. Health Checks
-
-Extractor includes health checks:
-
-```yaml
-livenessProbe:
-  httpGet:
-    path: /health     # Is it alive?
-    port: 8080
-  periodSeconds: 30
-
-readinessProbe:
-  httpGet:
-    path: /ready      # Is it ready to work?
-    port: 8080
-```
-
-### 6. Environment Configuration
-
-Agents receive configuration via environment variables:
-
-```yaml
-env:
-  - name: S3_BUCKET
-    value: "s3://company-data/raw"
-  
-  - name: DB_PASSWORD
-    valueFrom:
-      secretKeyRef:
-        name: db-credentials
-        key: password
-```
-
-### 7. Scheduling
-
-Job prioritization and timing:
-
-```yaml
-priority: 75                         # Higher priority = scheduled sooner
-ttlSecondsAfterFinished: 86400      # Keep for 1 day, then auto-delete
-activeDeadlineSeconds: 7200         # Hard limit: 2 hours max
-```
-
-## Running This Example
-
-### Prepare Your Cluster
+The script skips stages that have already succeeded in the same run. After a failure, fix the cause, delete the failed job, and start the script again with the run ID:
 
 ```bash
-# 1. Ensure Muto is installed
-kubectl get deployment -n muto-system muto-operator
-
-# 2. Create namespace
-kubectl create namespace production
-
-# 3. Create secrets for database credentials
-kubectl create secret generic db-credentials \
-  --from-literal=username=analytics_user \
-  --from-literal=password=secure-password \
-  -n production
-
-# 4. (Optional) Create ConfigMaps for rules and schemas
-kubectl create configmap transform-rules \
-  --from-file=transform-rules.yaml=./rules/transform-rules.yaml \
-  -n production
+kubectl delete agentjob transform-$run -n acme-corp
+bash run-pipeline.sh "$run"
 ```
 
-### Deploy the Job
-
-```bash
-# Apply the job
-kubectl apply -f data-pipeline.yaml
-
-# Monitor progress
-kubectl get agentjobs -n production --watch
-
-# Get detailed status
-kubectl describe agentjob data-pipeline-daily -n production
-
-# View logs
-kubectl logs agentjob/data-pipeline-daily -n production --all-containers=true
-```
-
-### Post-Processing
-
-```bash
-# After job completes, verify results
-aws s3 ls s3://company-data/processed/
-
-# Download results for analysis
-aws s3 cp s3://company-data/processed/output.parquet ./local-results.parquet
-
-# Archive logs
-kubectl logs agentjob/data-pipeline-daily -n production > job-logs.txt
-```
+This works until the jobs are deleted by their `ttlAfterCompletion`; afterwards the script runs all stages again. A stage overwrites its output, so it is safe to repeat.
 
 ## Modifications for Your Use Case
 
-### Change Data Sources
-
-```yaml
-# Use different data sources
-env:
-  - name: KAFKA_BROKERS
-    value: "kafka-1:9092,kafka-2:9092"
-  - name: KAFKA_TOPIC
-    value: "events"
-```
-
 ### Add More Stages
 
+To check the quality of the data before the aggregation, add a `quality-checker` case to `entrypoint.sh` and build the image with a new tag. Save this as `check.yaml`, and add `run_job check` before `run_job aggregate`:
+
 ```yaml
-# Add data quality checks before aggregation
-- name: quality-check
-  image: myorg/quality-checker:v1
-  dependsOn:
-    - transformer-1
-    - transformer-2
-  timeout: 15m
+apiVersion: muto.io/v1alpha1
+kind: AgentJob
+metadata:
+  name: check-RUN_ID
+  namespace: acme-corp
+  labels:
+    app: data-pipeline
+    run: run-RUN_ID
+spec:
+  tenantRef: acme-corp
+  trigger:
+    type: manual
+  agents:
+    - role: quality-checker
+      image: registry.example.com/data-pipeline:v1.1.0
+  ttlAfterCompletion: 86400
 ```
 
 ### Scale Parallel Processing
 
-```yaml
-# Instead of 2 transformers, use 8 for larger datasets
-- name: transformer-{0..7}  # Note: manually expand to transformer-0 through transformer-7
-  dependsOn:
-    - validator
-```
+For larger datasets, raise `maxReplicas` in `transform.yaml`. An agent isn't told how many there are, so change `--parts` and the inputs of the aggregator in `entrypoint.sh` to match.
 
-### Add Error Handling
+### Give a Stage More Resources
 
-```yaml
-# Retry on transient failures
-retryPolicy:
-  maxRetries: 3
-  backoffSeconds: 30
+Requests and limits belong to the namespace, so all stages have the same. If one needs more, raise the values in `limits.yaml` and apply it again before the next run. See [Setting Requests and Limits](../best-practices.md#setting-requests-and-limits).
 
-# Alert on failures
-command:
-  - /bin/sh
-  - -c
-  - |
-    /app/aggregate.sh || {
-      curl -X POST http://alerts/webhook \
-        -d '{"alert":"Pipeline failed"}'
-      exit 1
-    }
-```
+### Retry Transient Errors
+
+Muto starts each agent once. Retry short failures, such as a network timeout, in the agent; see [Retries](../scheduling-agent-jobs.md#retries).
+
+### Overlap the Stages
+
+To let a stage start with the first results of the previous one, run them as agents of one job that exchange messages. See [Message-Driven Coordination](../multi-agent-patterns.md#pattern-5-message-driven-coordination).
 
 ## Monitoring and Debugging
 
 ### Check Job Progress
 
 ```bash
-# Graphical progress (repeated every 2s)
-watch kubectl get agentjob data-pipeline-daily -o wide
+# Phase of each job of the run
+kubectl get agentjobs -n acme-corp -l run=run-$run
 
-# JSON status
-kubectl get agentjob data-pipeline-daily -o json | jq '.status'
-
-# Agent-level status
-kubectl get agentjob data-pipeline-daily -o json | \
-  jq '.status.agents[] | {name, phase, duration}'
+# Which agents of a job have finished
+kubectl get agentjob transform-$run -n acme-corp -o json | jq '.status.agentResults'
 ```
 
 ### Debug Failures
 
 ```bash
-# Check which stage failed
-kubectl describe agentjob data-pipeline-daily | grep -A 2 "Events:"
+# Logs of all agents of the failed job
+kubectl logs -n acme-corp -l muto.io/job=transform-$run --prefix --tail=-1
 
-# View full logs
-kubectl logs agentjob/data-pipeline-daily --all-containers=true
+# Exit codes; 124 means that the timeout was reached
+kubectl get pods -n acme-corp -l muto.io/job=transform-$run -o json | jq '
+  .items[] | {name: .metadata.name, exitCode: .status.containerStatuses[0].state.terminated.exitCode}'
 
-# Check specific agent logs
-kubectl logs agentjob/data-pipeline-daily --container=transformer-1
+# Why a Pod doesn't start
+kubectl describe pods -n acme-corp -l muto.io/job=transform-$run
+```
 
-# Check exit codes
-kubectl get agentjob data-pipeline-daily -o json | \
-  jq '.status.agents[] | {name, exitCode}'
+If a job has no phase or stays `Pending`, look in the operator's log:
+
+```bash
+kubectl logs -n muto-system deployment/muto-operator | grep "transform-$run"
 ```
 
 ### Performance Analysis
 
 ```bash
-# Check execution timeline
-kubectl get agentjob data-pipeline-daily -o json | \
-  jq '.status | {startTime, completionTime, duration}'
+# Start and end of each stage
+kubectl get agentjobs -n acme-corp -l run=run-$run -o json | jq '
+  .items[] | {name: .metadata.name, startedAt: .status.startedAt, completedAt: .status.completedAt}'
 
-# Check resource usage
-kubectl top pods -l job=data-pipeline-daily
-
-# Find slow stages
-kubectl get agentjob data-pipeline-daily -o json | \
-  jq '.status.agents[] | {name, duration}' | sort -k3 -rn
+# Resource usage of running agents (needs metrics-server)
+kubectl top pods -n acme-corp -l muto.io/job=transform-$run
 ```
 
 ## Next Steps

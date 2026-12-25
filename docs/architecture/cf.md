@@ -1,40 +1,38 @@
 # CloudFoundry Platform Architecture
 
-Muto's CloudFoundry adapter enables agent job execution on CloudFoundry platforms. This section describes how Muto integrates with CloudFoundry.
+Muto's CloudFoundry adapter runs agents as CloudFoundry tasks. This section describes how Muto integrates with CloudFoundry.
 
 ## Deployment Model
 
-Muto runs as a CloudFoundry application deployed to a CF space:
+The operator runs as a CloudFoundry app. It starts agents through the CF API, but `Tenant` and `AgentJob` are Kubernetes resources here too, so the operator also needs access to a Kubernetes API with Muto's CRDs:
 
 ```
-┌───────────────────────────────────────────────────┐
-│     CloudFoundry Platform                         │
-│                                                   │
-│  ┌────────────────────────────────────────────┐  │
-│  │  muto-controller (CF Application)           │  │
-│  │                                             │  │
-│  │  ├─ Scheduler                               │  │
-│  │  ├─ Reconcilers                             │  │
-│  │  ├─ Event Watcher                           │  │
-│  │  └─ Platform Adapter (CloudFoundry)         │  │
-│  └────────────────────────────────────────────┘  │
-│         │                                         │
-│         │ Manages Tasks and Apps                 │
-│         │ via CF API                             │
-│         ▼                                         │
-│  ┌────────────────────────────────────────────┐  │
-│  │  Tenant Spaces                              │  │
-│  │  ├─ tenant-a-space                          │  │
-│  │  │  ├─ Agent Tasks                          │  │
-│  │  │  └─ Service Bindings                     │  │
-│  │  │                                          │  │
-│  │  ├─ tenant-b-space                          │  │
-│  │  │  ├─ Agent Tasks                          │  │
-│  │  │  └─ Service Bindings                     │  │
-│  │  └─ ...                                      │  │
-│  └────────────────────────────────────────────┘  │
+┌─────────────────────────┐
+│ Kubernetes API          │
+│ (Tenants, AgentJobs)    │
+└───────────▲─────────────┘
+            │ watches resources, updates their status
+┌───────────┼───────────────────────────────────────┐
+│           │  CloudFoundry Platform                │
+│  ┌────────┴───────────────────────────────────┐   │
+│  │  muto-operator (CF app)                    │   │
+│  │  ├─ Reconcilers                            │   │
+│  │  └─ Platform adapter (CloudFoundry)        │   │
+│  └────────┬───────────────────────────────────┘   │
+│           │ manages runner apps and tasks         │
+│           │ via CF API                            │
+│           ▼                                       │
+│  ┌────────────────────────────────────────────┐   │
+│  │  Tenant spaces (created by you)            │   │
+│  │  ├─ tenant-a                               │   │
+│  │  │  └─ Runner apps and their tasks         │   │
+│  │  └─ tenant-b                               │   │
+│  │     └─ Runner apps and their tasks         │   │
+│  └────────────────────────────────────────────┘   │
 └───────────────────────────────────────────────────┘
 ```
+
+You create and delete jobs with `kubectl`, not with `cf`.
 
 ## CF Concepts Mapping
 
@@ -42,25 +40,22 @@ Muto concepts map to CloudFoundry abstractions:
 
 | Muto Concept | CF Mapping | Description |
 |--------------|-----------|-------------|
-| Tenant | Space | Logical isolation boundary |
-| AgentJob | Task group | Unit of work (can have multiple tasks) |
+| Tenant | Space, or org with a `muto-agents` space | Where the tenant's agents run |
+| AgentJob | Group of tasks | Unit of work |
+| Role | Runner app | App whose image or droplet the tasks use |
 | Agent | Task | Individual agent instance |
-| Message Bus | Service instance | Shared backing service |
-| Configuration | Environment variables | Passed via CF manifest |
 
 ## Job Execution on CloudFoundry
 
-When an AgentJob is created, the controller:
+When an AgentJob is created, the operator:
 
-1. **Selects or creates CF space** for the tenant
-2. **Creates service bindings** (message bus, secrets store)
-3. **For each agent:**
-   - Creates a CF Task with specified image
-   - Sets resource allocation (memory, CPU)
-   - Configures environment variables
-   - Binds services for configuration/secrets
-4. **Monitors task state** via CF API
-5. **On completion** logs results to logging service
+1. **Finds the tenant's space**. It must exist; the operator doesn't create orgs or spaces
+2. **Finds or pushes the runner app** of each role. A staged app `muto-<tenant>-<role>` is used if there is one. Otherwise the operator pushes the role's `image` as a Docker app, and the job stays `Pending` while CF stages it
+3. **Starts a task for each agent** with the role's `command`
+4. **Checks the tasks** every 5 seconds via the CF API
+5. **Records the results** in the AgentJob's status
+
+Muto creates no service instances or bindings. See [Agent runner apps](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md#agent-runner-apps) for the requirements.
 
 ## CF Task Model
 
@@ -77,176 +72,132 @@ A CF Task is a short-lived process that runs to completion:
 └──────────────────┘
      │
      ▼
-  Tasks complete -> Job status updated
+  All tasks finished -> Job status updated
 ```
 
-**Task lifecycle:**
+**Task states:**
 1. **PENDING** -> CF scheduling the task
 2. **RUNNING** -> Task executing
 3. **SUCCEEDED** -> Task exited with code 0
-4. **FAILED** -> Task exited with non-zero code
-5. **CANCELLED** -> Task was terminated
+4. **FAILED** -> Task exited with non-zero code, or was cancelled
+5. **CANCELING** -> Task is being terminated; Muto already counts it as failed
 
 ### Task names and retries
 
 A task spawned for an AgentJob is named `<job>-<role>-<job UID>`, or `<job>-<role>-<index>-<job UID>` when the job has several agents with that role. Commas and percent signs become `_`, and a name over 255 characters is shortened with a hash.
 
-Before starting a task, the operator looks for one with that exact name on the role's runner app. If it exists, in any state, it is reused, so a retry does not run the agent twice. Tasks that Cloud Foundry recorded but never started are ignored. Spawns outside an AgentJob, such as through the MCP server, are named `<tenant>-<role>` and always start a new task.
+Before starting a task, the operator looks for one with that exact name in the tenant's space. If it exists, in any state, it is reused, so a retry does not run the agent twice. Tasks that Cloud Foundry recorded but never started are ignored.
 
 ## Multi-Tenancy on CloudFoundry
 
-Tenant isolation via CF spaces and RBAC:
+The operator's `CF_ISOLATION_TIER` decides where agents run, for all its tenants:
 
-### Space Isolation
-- Each tenant gets a dedicated CF space
-- Space developers can only access their own space
-- Resource quotas limit space consumption
+- `shared`: each tenant has a space, named after the tenant, in the org `CF_SHARED_ORG`
+- `dedicated`: each tenant has an org, named after the tenant, with a space `muto-agents`
 
-### CF RBAC
-- **Space Developer** - Can create and manage tasks within space
-- **Space Manager** - Can manage space (quotas, members)
-- **Org Manager** - Controls organization-level settings
+The `isolationTier` of a Tenant has no effect. See [CloudFoundry Isolation](../configuration/multi-tenant-setup.md#cloudfoundry-isolation) for the commands that create the orgs and spaces.
 
-### Service Instances
-Each tenant space has service bindings:
-- **Message Bus** (NATS or Kafka service)
-- **Secrets Store** (CredHub or Vault service)
-- **Logging** (Splunk, ELK, etc.)
+What a space or org isolates is up to its configuration, which Muto doesn't touch:
 
-```yaml
-# CF manifest for tenant-a
-applications:
-- name: muto-controller
-  services:
-  - tenant-a-nats      # Message bus for tenant-a
-  - tenant-a-credhub   # Secrets for tenant-a
-  - tenant-a-logging   # Logging for tenant-a
-```
+- **Roles**: Whoever has the role Space Developer in a space can see and change its apps and tasks. Give tenants roles only in their own space or org
+- **Quotas**: Set a space or org quota to limit memory and instances
+- **Network**: Set application security groups to limit outgoing traffic
+
+The operator itself uses one CF account (`CF_USERNAME`) for all tenants, which needs Space Developer in every tenant's space.
 
 ## Configuration Management
 
-### Environment Variables
-Agent configuration passed via environment:
+Apps that Muto pushes get two variables, `MUTO_TENANT` and `MUTO_ROLE`. The job name and the message bus topic aren't passed on CloudFoundry, and an AgentJob can't set further variables. Use the `command` for values that differ between jobs:
 
 ```yaml
-tasks:
-  - name: extractor
-    image: acme/extractor:v1
-    env:
-      MUTO_ROLE: "extract"       # set by Muto
-      MUTO_TENANT: "acme-corp"   # set by Muto
-      PIPELINE_SOURCE: "s3://bucket/input"
+apiVersion: muto.io/v1alpha1
+kind: AgentJob
+metadata:
+  name: data-pipeline
+  namespace: tenant-a
+spec:
+  tenantRef: tenant-a
+  trigger:
+    type: manual
+  agents:
+    - role: extractor
+      image: acme/extractor:v1
+      command: ./extract --source s3://bucket/input
 ```
 
-### Service Bindings
-Credentials injected via CF service binding:
+Don't put credentials in the `command`: it is stored in the AgentJob.
 
+### Variables and Service Bindings
+
+For credentials, push the role's runner app yourself and bind services to it. Its tasks then find them in `VCAP_SERVICES`:
+
+```bash
+cf target -o muto-platform -s tenant-a
+cf push muto-tenant-a-extractor --task     # CF CLI v8
+cf set-env muto-tenant-a-extractor MUTO_TENANT tenant-a
+cf set-env muto-tenant-a-extractor MUTO_ROLE extractor
+cf bind-service muto-tenant-a-extractor tenant-a-nats
 ```
-VCAP_SERVICES environment variable contains:
-{
-  "nats": [{
-    "credentials": {
-      "url": "nats://user:pass@nats.example.com:4222"
-    }
-  }],
-  "credhub": [{
-    "credentials": {
-      "url": "https://credhub:8844",
-      "auth": {...}
-    }
-  }]
-}
-```
+
+`tenant-a-nats` stands for a service instance that you created. Muto sets no variables on an app you push yourself.
 
 ## Scaling Model
 
-### Manual Scaling
-Create multiple tasks for an agent:
+### Number of Tasks
+`maxReplicas` is the number of tasks started for a role, all at once:
 
 ```yaml
 agents:
-  - name: worker
-    replicas: 5  # Creates 5 parallel tasks
+  - role: worker
+    image: acme/worker:v1
+    command: ./work
+    maxReplicas: 5  # Starts 5 parallel tasks
 ```
 
 ### Resource Allocation
-Each task gets:
-```yaml
-resources:
-  memory: "512M"        # Task memory
-  disk: "1G"            # Task disk quota
-```
+An AgentJob has no fields for memory or disk, and Muto sets none on its tasks, so the platform's defaults apply. A task that needs more than the default can't be configured through Muto.
 
-### Space Quotas
-Organization enforces quotas:
-```yaml
-quota:
-  total_memory: "100G"
-  total_service_instances: 20
-  memory_per_instance: "10G"
-```
+### Quotas
+CF enforces the quotas of the space and org. When a quota is used up, CF rejects new tasks, and the job stays `Pending` while the operator retries.
 
 ## Monitoring and Observability
 
-### CF Logging
-Task output captured in CF logging service:
+### Agent Logs
+A task's output is in the logs of its runner app:
 
-```
-[2026-09-05 10:30:00] Task 123 started
-[2026-09-05 10:30:15] Processing input...
-[2026-09-05 10:30:30] Output written to S3
-[2026-09-05 10:30:35] Task completed successfully
+```bash
+cf target -o muto-platform -s tenant-a
+cf apps                                   # find the runner app
+cf tasks <runner-app>
+cf logs <runner-app> --recent
 ```
 
-### CF Events
-Task lifecycle events available via CF API:
+CF keeps only recent logs. Use a log drain if you need them longer.
 
-```
-task.created   -> Task created
-task.running   -> Task running
-task.succeeded -> Task completed successfully
-task.failed    -> Task failed
+### Job Status
+The state of the job is in the AgentJob, as on Kubernetes. The agent IDs in its status are the GUIDs of the tasks:
+
+```bash
+kubectl get agentjob data-pipeline -n tenant-a -o yaml
 ```
 
 ### Metrics
-CF-specific metrics (task duration, task failures, quota usage, service binding errors) aren't exported yet. The operator's built-in controller-runtime metrics are served on `:8080/metrics` inside the container.
+The operator serves the same metrics as on Kubernetes on `:8080/metrics` inside its container, including the `muto_*` job metrics. There are none that are specific to CF, such as quota usage.
 
 ## Advantages of CloudFoundry Platform
 
-✅ **Lightweight** - No need to manage infrastructure  
-✅ **Multi-cloud** - Run on any CF-compatible platform  
-✅ **Built-in security** - Isolation via spaces and RBAC  
-✅ **Service brokers** - Access to managed services (databases, queues, etc.)  
-✅ **Logging & metrics** - Built-in observability  
-✅ **Cost efficient** - Pay-per-use model  
-✅ **Compliance** - Auditing and compliance features  
+✅ **Managed runtime** - No nodes to manage for the agents  
+✅ **Service brokers** - Managed services (databases, queues, etc.) for runner apps you push yourself  
+✅ **Existing setup** - Uses your orgs, spaces, roles and quotas  
 
 ## Limitations vs Kubernetes
 
-- No native HPA (manual scaling via replicas)
-- Limited networking control (no network policies)
-- Less ecosystem diversity compared to K8s
-- Task-based model (no persistent deployments)
-
-## Event Integration
-
-Muto watches CF events via CF API:
-
-```
-┌────────────────┐
-│   CF Platform  │
-│                │
-│  Task created  ─┐
-│  Task running  ─┼─► [Event Stream]
-│  Task done     ─┤
-│                 ▼
-└────────────────┴─────────────────┐
-                                   │
-                      ┌────────────┴──────────┐
-                      ▼                       ▼
-              Muto EventWatcher       AgentJobReconciler
-              (detects task state)    (updates job status)
-```
+- Needs a Kubernetes API for Muto's resources in addition to CF
+- Agents get fewer variables: no job name, topic or A2A gateway
+- Every agent needs a `command`
+- Runner apps pushed by Muto aren't deleted automatically
+- The MCP server can't start CF tasks
+- Muto finds out about finished tasks by polling
 
 ## Related Documentation
 

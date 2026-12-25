@@ -18,7 +18,7 @@ func TestManagerServesHealthProbes(t *testing.T) {
 	probeAddr := freeAddr(t)
 
 	// No controllers are registered, so the manager never contacts this API server.
-	mgr, err := newManager(&rest.Config{Host: "http://127.0.0.1:1"}, "0", probeAddr)
+	mgr, err := newManager(&rest.Config{Host: "http://127.0.0.1:1"}, "0", probeAddr, false, "")
 	if err != nil {
 		t.Fatalf("newManager: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestManagerServesMetrics(t *testing.T) {
 	metricsAddr := freeAddr(t)
 
 	// No controllers are registered, so the manager never contacts this API server.
-	mgr, err := newManager(&rest.Config{Host: "http://127.0.0.1:1"}, metricsAddr, "0")
+	mgr, err := newManager(&rest.Config{Host: "http://127.0.0.1:1"}, metricsAddr, "0", false, "")
 	if err != nil {
 		t.Fatalf("newManager: %v", err)
 	}

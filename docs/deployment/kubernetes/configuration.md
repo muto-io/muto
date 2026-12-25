@@ -126,7 +126,7 @@ affinity: {}
 
 See [Environment Variables](../../configuration/environment-variables.md) for what each `env` entry actually does.
 
-`replicaCount` is a plain integer with no leader-election coordination beyond what controller-runtime's manager does by default - there's no autoscaling (no `HorizontalPodAutoscaler` template), so scaling past 1 replica without external leader-election tuning isn't something this chart does for you.
+The chart turns on leader election (`MUTO_LEADER_ELECT`), so with `replicaCount` above 1 one replica reconciles and the others stand by. There's no autoscaling (no `HorizontalPodAutoscaler` template).
 
 ### RBAC
 

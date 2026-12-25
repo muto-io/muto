@@ -299,8 +299,7 @@ make test
 
 **Solution:**
 ```bash
-# Increase timeout
-export MUTO_TEST_TIMEOUT=15m
+# Raise the -timeout flags of the test-integration targets in the Makefile
 make test-e2e
 
 # Check cluster resources

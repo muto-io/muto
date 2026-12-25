@@ -6,7 +6,7 @@ How Muto's Kubernetes reconcilers actually behave today, and what is and isn't t
 
 Muto has three reconcilers, each a standard controller-runtime controller registered in `cmd/muto-operator/main.go`: `TenantReconciler`, `AgentJobReconciler`, and `AgentFleetReconciler`. None of them expose worker-count, sync-period, backoff, retry-limit, or job-timeout settings - the operator's manager (`newManager` in `cmd/muto-operator/main.go`) only configures the metrics and health-probe bind addresses; everything else is controller-runtime's own default behavior (1 concurrent reconcile per controller, controller-runtime's built-in rate-limiting requeue, no periodic full resync beyond the informer cache's default resync).
 
-If you're trying to tune reconciliation performance today, there's nothing to set - the knobs described in older drafts of this page (`MUTO_RECONCILER_WORKER_COUNT`, `MUTO_RECONCILER_SYNC_PERIOD`, exponential backoff env vars, per-reconciler worker/timeout vars, a `ReconcilerConfig` CRD) don't exist in the code. This page now describes what each reconciler actually does instead.
+If you're trying to tune reconciliation performance today, there's nothing to set. This page describes what each reconciler actually does.
 
 ## TenantReconciler
 

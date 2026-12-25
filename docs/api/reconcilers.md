@@ -102,22 +102,7 @@ Muto supports orchestration across multiple platforms:
 
 ## Reconciler Configuration
 
-Reconcilers are configured through environment variables:
-
-```bash
-# Enable/disable reconcilers
-MUTO_RECONCILER_TENANT_ENABLED=true
-MUTO_RECONCILER_AGENTJOB_ENABLED=true
-MUTO_RECONCILER_AGENTFLEET_ENABLED=true
-
-# Reconciliation timing
-MUTO_RECONCILE_INTERVAL=5s
-MUTO_WORKER_THREADS=4
-
-# Platform-specific settings
-MUTO_PLATFORM=k8s  # or 'cf'
-MUTO_KUBECONFIG=/path/to/kubeconfig
-```
+The reconcilers have no settings of their own. See [Reconciler Configuration](../configuration/reconciler-config.md) for how they behave and [Environment Variables](../configuration/environment-variables.md) for the operator's settings.
 
 ## Advanced Reconciliation
 

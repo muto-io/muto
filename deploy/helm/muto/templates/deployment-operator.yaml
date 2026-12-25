@@ -37,6 +37,8 @@ spec:
               value: {{ $val | quote }}
             {{- end }}
             {{- end }}
+            - name: MUTO_LEADER_ELECT
+              value: "true"
             - name: MUTO_METRICS_BIND_ADDRESS
               {{- if .Values.metrics.enabled }}
               value: {{ printf ":%d" (.Values.metrics.port | int) | quote }}

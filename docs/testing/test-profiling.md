@@ -52,6 +52,42 @@ CPU and memory from a local run of `scripts/test-profile.sh --suite all --cpupro
 
 **Both suites are bound by waiting, not CPU.** The test process is almost idle, and the Go CPU profile shows no hotspot worth optimizing. Test time goes into fixed sleeps, polling intervals, sequential create-and-wait loops, and cleanup that blocks on namespace deletion.
 
+## Results for #89–#91
+
+### In CI
+
+Mean spec time over 5 runs of the Kubernetes E2E job on the change's pull request (GitHub-hosted `ubuntu-latest`, `ginkgo` with 4 processes). "Before" is the last 5 successful E2E runs on `main` ahead of it. All four specs meet their targets.
+
+| Spec                               | Target  | Before | After | After, range |
+|------------------------------------|---------|--------|-------|--------------|
+| A2A Gateway provisions … (#89)     | < 3 s   | 6.5 s  | 1.2 s | 1.0–1.7 s    |
+| A2A Gateway injects … (#89)        | < 3 s   | 12.4 s | 1.7 s | 1.5–2.2 s    |
+| Namespace Termination (#90)        | < 2 s   | 17.8 s | 1.2 s | 1.2 s        |
+| Scheduler Performance (#91)        | < 2.5 s | 2.9 s  | 1.5 s | 0.7–2.4 s    |
+
+Whole-suite time did not change measurably: 41–66 s after, 34–67 s before.
+
+### On a busier local machine
+
+Mean spec time over 5 full K8s suite runs on one local kind cluster (node v1.27.3, `ginkgo -procs=4`), before and after the change. The last column is a single run of the spec on its own.
+
+| Spec                               | Target  | Before | After | After, alone |
+|------------------------------------|---------|--------|-------|--------------|
+| A2A Gateway provisions … (#89)     | < 3 s   | 7.0 s  | 1.9 s | 1.3 s        |
+| A2A Gateway injects … (#89)        | < 3 s   | 13.4 s | 3.3 s | 1.7 s        |
+| Namespace Termination (#90)        | < 2 s   | 22.9 s | 2.3 s | 1.2 s        |
+| Scheduler Performance (#91)        | < 2.5 s | 2.8 s  | 3.8 s | 0.9 s        |
+
+Within the full suite on this machine, three of the four specs miss their target, so a loaded runner could too. Whole-suite time did not change measurably: it varies between 100 and 180 s from run to run, mostly with the pod eviction specs.
+
+**Do not wait for namespace deletion in a spec.** Kubernetes waits about 5 s after a namespace is deleted before it removes anything in it. Delete the namespace and let `waitForTestNamespaces` check it after the suite, or delete the object under test yourself.
+
+**Scheduler latency depends on what else the operator is doing.** The operator handles AgentJobs one at a time, and all parallel specs share it. A trace of reconciles during full suite runs showed each new job waiting for the ones ahead of it. The spec took up to 6 s in some runs; no slow run was traced, so queueing is the likely explanation, not a proven one.
+
+**The ~2 s outliers reported in #91** did not reproduce on the commit they were measured on (10 runs of that spec on its own on fresh k3s clusters, 40 jobs, each about 0.5 s). Running it alone would not show delays caused by other specs, so queueing is not ruled out. Their cause is unknown.
+
+---
+
 ## Verifying an Optimization
 
 1. Note the node's time from the baseline above or from its issue.

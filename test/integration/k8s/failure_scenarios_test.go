@@ -308,26 +308,28 @@ var _ = Describe("Failure Scenarios", func() {
 				g.Expect(pods.Items[0].Status.Phase).To(Equal(corev1.PodRunning))
 			}).WithTimeout(2*time.Minute).WithPolling(500*time.Millisecond).Should(Succeed(), describePods(ctx, nsName))
 
-			// Delete the namespace (this will cascade delete all resources)
+			// Delete the job here: Kubernetes waits about 5s before doing it.
 			Expect(k8sClient.Delete(ctx, ns)).To(Succeed())
 
-			// Namespace should eventually be gone
-			Eventually(func(g Gomega) {
-				retrieved := &corev1.Namespace{}
-				err := k8sClient.Get(ctx, client.ObjectKey{Name: nsName}, retrieved)
-				// Either namespace is gone or in terminating state
-				g.Expect(err == nil && retrieved.DeletionTimestamp != nil || apierrors.IsNotFound(err)).To(BeTrue())
-			}).WithTimeout(30 * time.Second).Should(Succeed())
+			terminating := &corev1.Namespace{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: nsName}, terminating)).To(Succeed())
+			Expect(terminating.DeletionTimestamp).NotTo(BeNil())
 
-			// Job should be gone after namespace deletion
+			Expect(k8sClient.Delete(ctx, job)).To(Succeed())
+
+			// The operator must release its finalizer.
 			Eventually(func(g Gomega) {
-				retrieved := &v1alpha1.AgentJob{}
-				err := k8sClient.Get(ctx, client.ObjectKey{
-					Name:      job.Name,
-					Namespace: nsName,
-				}, retrieved)
-				g.Expect(apierrors.IsNotFound(err) || apierrors.IsConflict(err)).To(BeTrue())
-			}).WithTimeout(30 * time.Second).Should(Succeed())
+				err := k8sClient.Get(ctx, client.ObjectKeyFromObject(job), &v1alpha1.AgentJob{})
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "job still exists: %v", err)
+			}).WithTimeout(30 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
+
+			// No retry, or Kubernetes' own delete of the Pod would pass.
+			pods := &corev1.PodList{}
+			Expect(k8sClient.List(ctx, pods, client.InNamespace(nsName),
+				client.MatchingLabels{"muto.io/job": job.Name})).To(Succeed())
+			for _, pod := range pods.Items {
+				Expect(pod.DeletionTimestamp).NotTo(BeNil(), "pod %s was not terminated", pod.Name)
+			}
 		})
 	})
 

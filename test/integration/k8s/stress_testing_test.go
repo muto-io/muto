@@ -388,12 +388,9 @@ var _ = Describe("Stress Testing", func() {
 
 		It("should maintain reconciliation speed with multiple jobs", func() {
 			numJobs := 4
-			var creationTimes []time.Duration
-			var reconcileTimes []time.Duration
+			created := map[string]time.Time{}
 
 			for i := 0; i < numJobs; i++ {
-				createStart := time.Now()
-
 				job := &v1alpha1.AgentJob{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      fmt.Sprintf("perf-job-%d", i),
@@ -407,33 +404,27 @@ var _ = Describe("Stress Testing", func() {
 						TTLAfterCompletion: 60,
 					},
 				}
+				created[job.Name] = time.Now()
 				Expect(k8sClient.Create(ctx, job)).To(Succeed())
-				creationTimes = append(creationTimes, time.Since(createStart))
-
-				// Measure time to reach Running phase
-				reconcileStart := time.Now()
-				Eventually(func(g Gomega) {
-					updated := &v1alpha1.AgentJob{}
-					g.Expect(k8sClient.Get(ctx, client.ObjectKey{
-						Name:      job.Name,
-						Namespace: nsName,
-					}, updated)).To(Succeed())
-					g.Expect(updated.Status.Phase).To(Equal("Running"))
-				}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
-				reconcileTimes = append(reconcileTimes, time.Since(reconcileStart))
 			}
 
-			// Log performance metrics
-			for i := 0; i < numJobs; i++ {
-				GinkgoLogr.Info("Performance metrics",
-					"job", i,
-					"creation_time", creationTimes[i].String(),
-					"reconcile_time", reconcileTimes[i].String())
-			}
+			// Time from creation until a poll sees the job Running.
+			running := map[string]time.Duration{}
+			Eventually(func(g Gomega) {
+				jobs := &v1alpha1.AgentJobList{}
+				g.Expect(k8sClient.List(ctx, jobs, client.InNamespace(nsName))).To(Succeed())
+				for _, job := range jobs.Items {
+					if _, seen := running[job.Name]; !seen && job.Status.Phase == "Running" {
+						running[job.Name] = time.Since(created[job.Name])
+					}
+				}
+				for name := range created {
+					g.Expect(running).To(HaveKey(name), "job %s is not Running", name)
+				}
+			}).WithTimeout(30 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 
-			// Verify reconciliation times remain reasonable (under 30s, which is our timeout)
-			// In practice, should be much faster, but we're being conservative for test environment
-			for _, reconcileTime := range reconcileTimes {
+			for name, reconcileTime := range running {
+				GinkgoLogr.Info("Performance metrics", "job", name, "reconcile_time", reconcileTime.String())
 				Expect(reconcileTime).To(BeNumerically("<", 30*time.Second))
 			}
 		})

@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -77,6 +78,17 @@ func describePods(ctx context.Context, namespace string) func() string {
 
 // slowNamespaceRemoval is when the wait logs what blocks the removal.
 const slowNamespaceRemoval = 30 * time.Second
+
+// deleteNamespaceAtSuiteEnd deletes a namespace the operator created, labelling
+// it so that waitForTestNamespaces checks it.
+func deleteNamespaceAtSuiteEnd(ctx context.Context, name string) {
+	GinkgoHelper()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	label := fmt.Sprintf(`{"metadata":{"labels":{%q:%q}}}`, testNamespaceLabel, runSuffix)
+	err := k8sClient.Patch(ctx, ns, client.RawPatch(types.MergePatchType, []byte(label)))
+	Expect(client.IgnoreNotFound(err)).To(Succeed())
+	deleteNamespace(ctx, name)
+}
 
 // waitForTestNamespaces waits until this process's deleted namespaces are gone.
 func waitForTestNamespaces(ctx context.Context) {

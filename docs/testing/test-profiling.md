@@ -84,7 +84,7 @@ Within the full suite on this machine, three of the four specs miss their target
 
 **Scheduler latency depends on what else the operator is doing.** The operator handles AgentJobs one at a time, and all parallel specs share it. A trace of reconciles during full suite runs showed each new job waiting for the ones ahead of it. The spec took up to 6 s in some runs; no slow run was traced, so queueing is the likely explanation, not a proven one.
 
-**The ~2 s outliers reported in #91** did not reproduce on the commit they were measured on (10 runs of that spec on its own on fresh k3s clusters, 40 jobs, each about 0.5 s). Running it alone would not show delays caused by other specs, so queueing is not ruled out. Their cause is unknown.
+**The ~2 s outliers reported in #91** came mainly from the test suite's operator running with client-go's default rate limit (5 requests/s, burst 10, per resource type), which #126 removed. Throttled requests held the single AgentJob worker, so new jobs queued behind other specs' jobs. In 5 local runs each on the pre-#126 code, the median time to `Running` was 2.5 s with the limit and 1.0 s without. Queueing alone can still cause delays on a loaded machine.
 
 ---
 

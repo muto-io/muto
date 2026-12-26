@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+package clusterlogs_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/muto-io/muto/test/internal/clusterlogs"
+)
+
+type fakeContainer struct {
+	logsErr error
+	copied  string
+}
+
+func (f *fakeContainer) Logs(context.Context) (io.ReadCloser, error) {
+	if f.logsErr != nil {
+		return nil, f.logsErr
+	}
+	return io.NopCloser(strings.NewReader("k3s says")), nil
+}
+
+func (f *fakeContainer) CopyFileFromContainer(_ context.Context, path string) (io.ReadCloser, error) {
+	f.copied = path
+	return io.NopCloser(strings.NewReader("containerd says")), nil
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestSaveWritesContainerAndContainerdLogs(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "not-there-yet")
+	c := &fakeContainer{}
+	if err := clusterlogs.Save(context.Background(), c, dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(dir, "k3s.log")); got != "k3s says" {
+		t.Errorf("k3s.log = %q", got)
+	}
+	if got := read(t, filepath.Join(dir, "containerd.log")); got != "containerd says" {
+		t.Errorf("containerd.log = %q", got)
+	}
+	if want := "/var/lib/rancher/k3s/agent/containerd/containerd.log"; c.copied != want {
+		t.Errorf("copied %q, want %q", c.copied, want)
+	}
+}
+
+func TestSaveKeepsGoingWhenOneLogIsUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	err := clusterlogs.Save(context.Background(), &fakeContainer{logsErr: errors.New("gone")}, dir)
+	if err == nil || !strings.Contains(err.Error(), "gone") {
+		t.Errorf("error = %v, want it to mention %q", err, "gone")
+	}
+	if got := read(t, filepath.Join(dir, "containerd.log")); got != "containerd says" {
+		t.Errorf("containerd.log = %q", got)
+	}
+}

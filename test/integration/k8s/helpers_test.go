@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/muto-io/muto/test/internal/nsdiag"
+	"github.com/muto-io/muto/test/internal/poddiag"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/rand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -40,26 +43,62 @@ func createForSpec(ctx context.Context, obj client.Object) {
 	Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 	DeferCleanup(func() {
 		if isNamespace {
-			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, ns.DeepCopy()))).To(Succeed())
+			deleteNamespace(ctx, ns.Name)
 			return
 		}
 		deleteAndWait(ctx, obj)
 	})
 }
 
+// deleteNamespace deletes a namespace and force-deletes its Pods: older kubelets
+// otherwise hold a just-created Pod for about 2 minutes.
+func deleteNamespace(ctx context.Context, name string) {
+	GinkgoHelper()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, ns))).To(Succeed())
+	// After the namespace, so that no new Pods can appear.
+	Expect(k8sClient.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(name), client.GracePeriodSeconds(0))).To(Succeed())
+}
+
+// describePods describes a namespace's Pods for a failure message.
+func describePods(ctx context.Context, namespace string) func() string {
+	return func() string {
+		pods := &corev1.PodList{}
+		events := &corev1.EventList{}
+		if err := k8sClient.List(ctx, pods, client.InNamespace(namespace)); err != nil {
+			return "cannot list pods: " + err.Error()
+		}
+		if err := k8sClient.List(ctx, events, client.InNamespace(namespace)); err != nil {
+			return "cannot list events: " + err.Error()
+		}
+		return poddiag.Describe(pods.Items, events.Items)
+	}
+}
+
+// slowNamespaceRemoval is when the wait logs what blocks the removal.
+const slowNamespaceRemoval = 30 * time.Second
+
 // waitForTestNamespaces waits until this process's deleted namespaces are gone.
 func waitForTestNamespaces(ctx context.Context) {
 	GinkgoHelper()
+	start := time.Now()
+	reported := false
 	Eventually(func(g Gomega) {
 		namespaces := &corev1.NamespaceList{}
 		g.Expect(k8sClient.List(ctx, namespaces, client.MatchingLabels{testNamespaceLabel: runSuffix})).To(Succeed())
-		var terminating []string
+		var terminating []corev1.Namespace
+		var names []string
 		for _, ns := range namespaces.Items {
 			if !ns.DeletionTimestamp.IsZero() {
-				terminating = append(terminating, ns.Name)
+				terminating = append(terminating, ns)
+				names = append(names, ns.Name)
 			}
 		}
-		g.Expect(terminating).To(BeEmpty(), "test namespaces were not removed")
+		if !reported && len(names) > 0 && time.Since(start) > slowNamespaceRemoval {
+			reported = true
+			GinkgoWriter.Printf("slow namespace removal after %s:\n%s\n", slowNamespaceRemoval, nsdiag.Describe(terminating))
+		}
+		g.Expect(names).To(BeEmpty(), "test namespaces were not removed:\n%s", nsdiag.Describe(terminating))
 	}).WithTimeout(3 * time.Minute).WithPolling(time.Second).Should(Succeed())
 }
 

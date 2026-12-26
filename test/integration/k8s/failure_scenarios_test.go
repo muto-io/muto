@@ -81,7 +81,7 @@ var _ = Describe("Failure Scenarios", func() {
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), pod)).To(Succeed())
 				g.Expect(pod.Status.Phase).To(Equal(corev1.PodRunning))
-			}).WithTimeout(2 * time.Minute).WithPolling(500 * time.Millisecond).Should(Succeed())
+			}).WithTimeout(2*time.Minute).WithPolling(500*time.Millisecond).Should(Succeed(), describePods(ctx, nsName))
 
 			// Delete the pod (simulate eviction)
 			Expect(k8sClient.Delete(ctx, pod)).To(Succeed())
@@ -306,7 +306,7 @@ var _ = Describe("Failure Scenarios", func() {
 				g.Expect(k8sClient.List(ctx, pods, client.InNamespace(nsName))).To(Succeed())
 				g.Expect(pods.Items).To(HaveLen(1))
 				g.Expect(pods.Items[0].Status.Phase).To(Equal(corev1.PodRunning))
-			}).WithTimeout(2 * time.Minute).WithPolling(500 * time.Millisecond).Should(Succeed())
+			}).WithTimeout(2*time.Minute).WithPolling(500*time.Millisecond).Should(Succeed(), describePods(ctx, nsName))
 
 			// Delete the namespace (this will cascade delete all resources)
 			Expect(k8sClient.Delete(ctx, ns)).To(Succeed())

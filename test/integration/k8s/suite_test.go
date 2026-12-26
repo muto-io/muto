@@ -19,6 +19,7 @@ import (
 	k8sadapter "github.com/muto-io/muto/platform/k8s"
 	"github.com/muto-io/muto/platform/k8s/reconcilers"
 	v1alpha1 "github.com/muto-io/muto/platform/k8s/types/v1alpha1"
+	"github.com/muto-io/muto/test/internal/clusterlogs"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -255,6 +256,10 @@ var _ = SynchronizedAfterSuite(func() {
 
 	// Terminate k3s cluster
 	if k3sContainer != nil {
+		// Save the logs for CI before they are gone.
+		if err := clusterlogs.Save(ctx, k3sContainer, "../../../test-results/k8s"); err != nil {
+			GinkgoWriter.Printf("could not save all cluster logs: %v\n", err)
+		}
 		Expect(k3sContainer.Terminate(ctx)).To(Succeed())
 	}
 })

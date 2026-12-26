@@ -8,12 +8,11 @@ Welcome to the **Muto** documentation! Muto is a multi-platform agent orchestrat
 
 Muto provides a unified framework for:
 
-- **Multi-platform support**: Deploy and manage agents across Kubernetes and CloudFoundry seamlessly
-- **Agent coordination**: Implement complex orchestration patterns with role-based agents
-- **Message-based communication**: Seamless inter-agent communication via message buses (NATS, RabbitMQ, Kafka)
-- **Tenant isolation**: Secure multi-tenant environments with complete compute, network, and messaging isolation
-- **Scalable architecture**: Handle high-volume agent deployments with built-in reconciliation and health management
-- **Extensibility**: Custom reconcilers and plugins for domain-specific orchestration logic
+- **Multi-platform support**: Run agents as Kubernetes Pods or CloudFoundry tasks
+- **Several agents per job**: Start agents with different roles together, and track them as one job
+- **Message bus topics**: On Kubernetes, pass a topic name to the agents of a job, which connect to a bus that you run
+- **Tenants**: Run each tenant's agents in a namespace or CloudFoundry space of its own. Network, quotas and message bus access are [up to you](configuration/multi-tenant-setup.md#what-you-still-have-to-set-up-yourself)
+- **Extensibility**: Tenants and jobs are Kubernetes resources, so [your own controllers](usage/examples/custom-reconciler.md) can use them
 
 ---
 
@@ -25,7 +24,7 @@ Muto provides a unified framework for:
 2. **[Quick Start](getting-started/quick-start.md)** - Deploy your first agent job in minutes
 3. **[Installation Guide](getting-started/installation.md)** - Set up Muto in your environment
 4. **[Key Concepts](getting-started/concepts.md)** - Learn core terminology
-5. **[Contributing](../CONTRIBUTING.md)** - Join our community and help improve Muto
+5. **[Contributing](development/contributing.md)** - Join our community and help improve Muto
 
 ---
 
@@ -54,8 +53,8 @@ Deep dive into Muto's design. Understand messaging, reconciliation, multi-platfo
 | File | Purpose | Audience |
 |------|---------|----------|
 | [Agent Lifecycle](architecture/agent-lifecycle.md) | Agent state machine and lifecycle transitions | Engineers |
-| [Messaging](architecture/messaging.md) | Message bus design, communication patterns, guarantees | Engineers |
-| [Reconcilers](architecture/reconcilers.md) | Reconciliation framework and custom reconciler development | Engineers |
+| [Messaging](architecture/messaging.md) | What Muto passes to agents, and how agents can use a message bus you run | Engineers |
+| [Reconcilers](architecture/reconcilers.md) | How the operator's three reconcilers work | Engineers |
 | [Platform Design](architecture/platform-design.md) | Multi-platform abstraction layer (Kubernetes + CloudFoundry) | Engineers |
 | [Security Model](architecture/security-model.md) | What Muto actually isolates and controls access to today | Architects |
 
@@ -114,7 +113,7 @@ Learn how to use Muto once it's deployed. Includes examples, patterns, and best 
 | **Examples** | | |
 | [Simple Job](usage/examples/simple-job.md) | "Hello World" example-a basic agent job | Users |
 | [Custom Reconciler](usage/examples/custom-reconciler.md) | Build a custom reconciler for domain logic | Engineers |
-| [Multi-Agent Workflow](usage/examples/multi-agent-workflow.md) | Orchestrate multiple agents with message passing | Users |
+| [Multi-Agent Workflow](usage/examples/multi-agent-workflow.md) | Run a pipeline of several jobs in order | Users |
 
 **Next steps:** Read [Best Practices](usage/best-practices.md), then work through [Simple Job](usage/examples/simple-job.md), [Scheduling](usage/scheduling-agent-jobs.md), and [Multi-Agent Patterns](usage/multi-agent-patterns.md).
 
@@ -122,17 +121,17 @@ Learn how to use Muto once it's deployed. Includes examples, patterns, and best 
 
 ### 6. API Reference
 
-Complete API documentation: CRD types, message API, webhook API, and MCP tools.
+CRD types, what agents receive, and MCP tools.
 
 | File | Purpose | Audience |
 |------|---------|----------|
 | [API Documentation](api/index.md) | Complete API overview, guides, and integration examples | Everyone |
-| [CRD Types](api-reference/crd-types.md) | Agent, Job, Reconciler CRD definitions and fields | Engineers |
-| [Message API](api-reference/message-api.md) | Message bus protocol and message formats | Engineers |
-| [Webhook API](api-reference/webhook-api.md) | Why no webhook delivery mechanism exists yet, and what building one would take | Engineers |
+| [CRD Types](api-reference/crd-types.md) | Fields of `Tenant`, `AgentJob` and `AgentFleet`, and what acts on them | Engineers |
+| [Message API](api-reference/message-api.md) | Topic names and the variables agents receive | Engineers |
+| [Webhook API](api-reference/webhook-api.md) | Muto has no webhooks: what to use instead | Engineers |
 | [MCP Tools](api-reference/mcp-tools.md) | Model Context Protocol tools and integration | Engineers |
 
-**Next steps:** Start with [API Documentation](api/index.md) for an overview, then dive into [CRD Types](api-reference/crd-types.md) to understand the data model and [Message API](api-reference/message-api.md) for communication patterns. (There's no webhook delivery mechanism yet - see [Webhook API](api-reference/webhook-api.md) for what's missing.)
+**Next steps:** Start with [API Documentation](api/index.md) for an overview, then dive into [CRD Types](api-reference/crd-types.md) to understand the data model and [Message API](api-reference/message-api.md) for what agents receive. Muto has no webhooks; [Webhook API](api-reference/webhook-api.md) shows what to use instead.
 
 ---
 
@@ -148,7 +147,7 @@ Develop, test, and contribute to Muto. Includes setup, testing strategy, debuggi
 | [Debugging](development/debugging.md) | Debug Muto locally and in production | Engineers |
 | [Style Guide](development/style.md) | Code style, naming conventions, and standards | Contributors |
 
-**Related:** Testing files are organized under [Testing](#8-testing-3-files-787-lines).
+**Related:** Testing files are organized under [Testing](#10-testing).
 
 **Next steps:** Read [Setup](development/setup.md), then review [Testing Strategy](development/testing-strategy.md) and [Contributing](development/contributing.md).
 
@@ -188,11 +187,14 @@ Testing infrastructure and analysis. Part of the development workflow.
 
 | File | Purpose | Audience |
 |------|---------|----------|
+| [Overview](testing/overview.md) | Kinds of tests and where they are | Contributors |
+| [Unit Tests](testing/unit-tests.md) | Writing and running unit tests | Contributors |
+| [Integration Tests](testing/integration-tests.md) | Writing and running integration tests | Contributors |
 | [E2E Tests](testing/e2e-tests.md) | End-to-end testing and validation | Contributors |
-| [Performance Analysis](testing/performance-analysis.md) | Performance benchmarks and analysis | Engineers |
-| [Optimization Roadmap](testing/optimization-roadmap.md) | Future testing improvements and roadmap | Contributors |
+| [Running Tests Locally](testing/running-locally.md) | Test environment and commands | Contributors |
+| [Test Profiling](testing/test-profiling.md) | Find the slowest tests | Contributors |
 
-**Next steps:** See [Development/Setup](development/setup.md) for test environment setup, then review the [Optimization Roadmap](testing/optimization-roadmap.md).
+**Next steps:** See [Development/Setup](development/setup.md) for test environment setup, then [Running Tests Locally](testing/running-locally.md).
 
 ## Navigation by Audience
 
@@ -231,7 +233,7 @@ Follow this path:
 2. [Messaging](architecture/messaging.md)
 3. [Reconcilers](architecture/reconcilers.md)
 4. [API Reference](api-reference/crd-types.md)
-5. [Usage Examples](usage/examples/) (start with simple-job.md)
+5. [Simple Job Example](usage/examples/simple-job.md)
 6. [Custom Reconciler Example](usage/examples/custom-reconciler.md)
 
 **Typical path:** Architecture -> API Reference -> Usage Examples -> Development/Debugging
@@ -245,8 +247,8 @@ Follow this path:
 3. [Contributing Guidelines](development/contributing.md)
 4. [Platform Design](architecture/platform-design.md) (for context)
 5. **Then:**
-   - For feature work: [Relevant architecture docs](architecture/) + [Usage examples](usage/examples/)
-   - For testing: [Performance Analysis](testing/performance-analysis.md)
+   - For feature work: [Architecture](architecture/overview.md) + [Simple Job Example](usage/examples/simple-job.md)
+   - For testing: [Testing Overview](testing/overview.md)
    - For debugging: [Debugging Guide](development/debugging.md)
 6. [Style Guide](development/style.md) (before submitting PRs)
 
@@ -260,7 +262,7 @@ Read these to understand Muto's design and capabilities:
 2. [Platform Design](architecture/platform-design.md) (the solution)
 3. [Security Model](architecture/security-model.md) (isolation and security)
 4. [Production Checklist](deployment/production-checklist.md) (production readiness)
-5. [Performance Analysis](testing/performance-analysis.md) (scalability)
+5. [Performance Tuning](operations/performance-tuning.md) (scalability)
 
 **Typical path:** Getting Started -> Architecture -> Operations
 
@@ -282,9 +284,8 @@ Start here to get up to speed with the team and project:
 ### Links to Key Resources
 
 **Community & Support:**
-- [Contributing Guidelines](../CONTRIBUTING.md) - How to contribute
-- [GitHub Issues](https://github.com/muto-io/muto/issues) - Report bugs or request features
-- [GitHub Discussions](https://github.com/muto-io/muto/discussions) - Ask questions and share ideas
+- [Contributing Guidelines](development/contributing.md) - How to contribute
+- [GitHub Issues](https://github.com/muto-io/muto/issues) - Report bugs, request features and ask questions
 
 **Important Docs:**
 - [Production Checklist](deployment/production-checklist.md) - Before going live
@@ -304,26 +305,11 @@ Start here to get up to speed with the team and project:
 | Feature | Kubernetes | CloudFoundry |
 |---------|:-----------:|:------------:|
 | Agent Deployment | ✅ | ✅ |
-| Multi-Agent Coordination | ✅ | ✅ |
-| Message Bus Communication | ✅ | ✅ |
-| Tenant Isolation | ✅ | ✅ |
-| Auto-scaling | ✅ | ✅ |
-| Health Monitoring | ✅ | ✅ |
-| Helm Chart | ✅ | ❌ |
-| Custom Metrics | ✅ | ✅ |
-
----
-
-## Documentation Statistics
-
-| Metric | Value |
-|--------|-------|
-| Total Files | 47 |
-| Total Lines | 19,174 |
-| Main Sections | 8 |
-| Code Examples | 3+ |
-| Last Updated | 2026-09-03 |
-| Version | 1.0.0 |
+| Several Agents per Job | ✅ | ✅ |
+| Separate Namespace/Space per Tenant | ✅ | ✅ |
+| Message Bus Topic Passed to Agents | ✅ | - |
+| Metrics Export | ✅ | ✅ |
+| Helm Chart | ✅ | ✅ (runs the operator on Kubernetes, the agents on CloudFoundry) |
 
 ---
 
@@ -332,7 +318,7 @@ Start here to get up to speed with the team and project:
 1. **Find What You Need:** Use the [Documentation Map](#documentation-map) above to locate topics by section
 2. **Follow Your Path:** Use [Navigation by Audience](#navigation-by-audience) to find a guided path for your role
 3. **Search & Link:** All files link to related topics. Use your browser's find (Ctrl+F / Cmd+F) to search
-4. **Ask for Help:** Visit [GitHub Issues](https://github.com/muto-io/muto/issues) or [Discussions](https://github.com/muto-io/muto/discussions)
+4. **Ask for Help:** Open a [GitHub Issue](https://github.com/muto-io/muto/issues)
 
 ---
 
@@ -341,7 +327,7 @@ Start here to get up to speed with the team and project:
 Found an error? Have a suggestion? Help us improve!
 
 1. **Report Issues:** [Create a GitHub Issue](https://github.com/muto-io/muto/issues/new)
-2. **Contribute:** See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to submit changes
+2. **Contribute:** See the [Contributing Guide](development/contributing.md) for how to submit changes
 3. **Style Guide:** Follow [development/style.md](development/style.md) for consistency
 
 ---
@@ -349,10 +335,6 @@ Found an error? Have a suggestion? Help us improve!
 ## License & Attribution
 
 Muto is licensed under the **Apache License 2.0**. See [LICENSE](https://github.com/muto-io/muto/blob/main/LICENSE) for details.
-
----
-
-**Documentation Version:** 1.0.0
 
 ---
 
@@ -370,8 +352,7 @@ Muto is licensed under the **Apache License 2.0**. See [LICENSE](https://github.
    - [Team](#8-team)
    - [Operations](#9-operations)
    - [Testing](#10-testing)
-3. [At a Glance](#documentation-at-a-glance)
-4. [Navigation by Audience](#navigation-by-audience)
-5. [Quick Reference](#quick-reference)
-6. [Platform Support](#platform-support)
-7. [How to Use](#how-to-use-this-documentation)
+3. [Navigation by Audience](#navigation-by-audience)
+4. [Quick Reference](#quick-reference)
+5. [Platform Support](#platform-support)
+6. [How to Use](#how-to-use-this-documentation)

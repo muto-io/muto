@@ -2,31 +2,70 @@
 
 Guidelines for building reliable, efficient, and cost-effective Muto workflows in production.
 
+The examples use a Tenant `tenant-a` with the namespace `tenant-a`; see [Creating a Simple Agent Job](./scheduling-agent-jobs.md#creating-a-simple-agent-job).
+
 ## Job Sizing and Resource Allocation
 
-### Understanding Resource Requests and Limits
+### Setting Requests and Limits
 
-Every agent should specify resource requests and limits:
+An `AgentJob` has no fields for CPU and memory, and Muto sets none on the Pods. Without them, an agent can use everything its node has. Set defaults for all agents of a tenant with a `LimitRange` in the tenant's namespace:
 
 ```yaml
-agents:
-  - name: processor
-    image: myorg/processor:v1
-    resources:
-      # Minimum resources guaranteed by scheduler
-      requests:
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: agent-defaults
+  namespace: tenant-a
+spec:
+  limits:
+    - type: Container
+      # Used when a container sets no requests
+      defaultRequest:
         cpu: "500m"      # 0.5 CPU core
-        memory: "512Mi"  # 512 MB
-      
-      # Maximum resources agent can consume
-      limits:
-        cpu: "2"         # 2 CPU cores
-        memory: "2Gi"    # 2 GB
+        memory: "512Mi"
+      # Used when a container sets no limits
+      default:
+        cpu: "2"
+        memory: "512Mi"
 ```
 
-**Why both?**
-- **Requests**: Scheduler reserves these resources. Too low -> contention with other jobs; too high -> wasted resources
-- **Limits**: Kubernetes kills the agent if it exceeds. Too low -> OOM kills; too high -> runaway processes cost money
+Kubernetes applies it to Pods created afterwards, so create it before the first job.
+
+- **Requests**: The scheduler reserves these resources. Too low -> contention with other agents; too high -> wasted resources
+- **Limits**: An agent that exceeds its memory limit is killed and counts as failed; one that reaches its CPU limit is slowed down
+
+The defaults apply to every agent in the namespace. If some need much more than others, create a second Tenant with its own namespace and `LimitRange` for them:
+
+```yaml
+apiVersion: muto.io/v1alpha1
+kind: Tenant
+metadata:
+  name: tenant-a-heavy
+spec:
+  namespace: tenant-a-heavy
+  isolationTier: shared
+  messageBus:
+    type: nats
+```
+
+### Limiting a Tenant's Total
+
+A `ResourceQuota` limits what all agents of a tenant use together:
+
+```yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: tenant-a-quota
+  namespace: tenant-a
+spec:
+  hard:
+    requests.cpu: "20"
+    requests.memory: 40Gi
+    pods: "50"
+```
+
+Kubernetes then only accepts Pods that have requests, so combine it with the `LimitRange`. When the quota is used up, the operator can't create further Pods: the job stays `Pending`, with the agents that were already created running, and the operator retries with growing pauses. Finished Pods no longer count against the quota, so the remaining agents start as earlier ones finish. If the running agents wait for the missing ones, or one agent alone exceeds the quota, the job stays `Pending`.
 
 ### Sizing Your Requests
 
@@ -38,16 +77,15 @@ agents:
 4. **Set limit to 4x request** (allows burst, prevents runaway)
 
 ```bash
-# Profile CPU usage
-kubectl run test-processor --image=myorg/processor:v1 --requests=cpu=1 --limits=cpu=4
-kubectl top pod test-processor --containers
+# Usage of a job's running agents (needs metrics-server)
+kubectl top pods -n tenant-a -l muto.io/job=my-job
 
 # Example output:
-# NAME               CPU     MEMORY
-# test-processor     750m    512Mi
+# NAME               CPU(cores)   MEMORY(bytes)
+# my-job-processor   750m         512Mi
 
-# Recommended requests: 750m + 20% = 900m
-# Recommended limits: 900m * 4 = 3600m (3.6 CPUs)
+# Recommended request: 750m + 20% = 900m
+# Recommended limit: 900m * 4 = 3600m (3.6 CPUs)
 ```
 
 #### Memory Sizing
@@ -57,16 +95,17 @@ kubectl top pod test-processor --containers
 3. **Set limit = request** (memory doesn't burst like CPU)
 
 ```bash
-# Monitor memory usage
+# Sample memory usage while the job runs, and set the request to peak + 30%
 while true; do
-  echo "$(date): $(docker stats --no-stream | grep myorg/processor)"
-  sleep 5
+  date
+  kubectl top pods -n tenant-a -l muto.io/job=my-job --no-headers
+  sleep 15
 done
-
-# Set requests to peak + 30%
 ```
 
 ### Resource Limits by Workload Type
+
+Starting points for a namespace's `LimitRange`:
 
 | Workload | CPU Request | CPU Limit | Memory Request | Memory Limit |
 |----------|-------------|-----------|----------------|--------------|
@@ -75,152 +114,50 @@ done
 | Memory-bound (processing large files) | 250m-1 | 2-4 | 1Gi-4Gi | Same as request |
 | Data-intensive ETL | 1-2 | 4-8 | 2Gi-8Gi | Same as request |
 
-### Cost Optimization Through Right-Sizing
+## Limiting the Run Time
 
-```yaml
-# ❌ BAD: Over-provisioning (wasted money)
-resources:
-  requests:
-    cpu: "4"
-    memory: "8Gi"
-  limits:
-    cpu: "8"
-    memory: "8Gi"
-# Actual usage: 500m CPU, 256Mi memory
-# Wasted: 3.5 CPUs, ~7.75Gi memory
+A job has no timeout: an agent that hangs keeps it `Running` until you delete it.
 
-# ✅ GOOD: Right-sized (efficient)
-resources:
-  requests:
-    cpu: "600m"      # 500m actual + 20% buffer
-    memory: "330Mi"  # 256Mi actual + 30% buffer
-  limits:
-    cpu: "2400m"     # 600m * 4 for burst
-    memory: "330Mi"  # Memory doesn't burst
-# Cost: ~20% of over-provisioned example
-```
+1. **Limit every agent** inside its image, as shown in [Timeouts](./scheduling-agent-jobs.md#timeouts)
+2. **Base the limit on measurements**, for example 20 minutes for a step that takes 10 to 15
+3. **Limit waiting too**: an agent that waits for a message or another service needs a time limit for that
+4. **Look for stuck jobs** from outside, because an agent whose Pod never starts can't stop itself
 
-## Timeout Configuration
-
-### Understanding Timeout Levels
-
-Muto supports three timeout levels:
-
-```yaml
-spec:
-  timeout: 1h                    # Job timeout: total time for all agents
-  activeDeadlineSeconds: 3600    # Hard deadline: no grace period
-  agents:
-    - name: processor
-      timeout: 30m               # Agent timeout: individual agent limit
-```
-
-### Timeout Strategy
-
-1. **Set job timeout** based on expected total duration
-2. **Set agent timeout** based on individual stage performance
-3. **Add buffer** for scheduling, image pulls, startup
-4. **Monitor for timeout patterns** and adjust
-
-### Calculating Timeouts
-
-```yaml
-# Example: Data pipeline with 3 stages
-
-# Stage 1: Extract data (typically 10-15 minutes)
-- name: extractor
-  timeout: 20m          # 15m typical + 5m buffer
-
-# Stage 2: Process (typically 30-40 minutes)
-- name: processor
-  timeout: 50m          # 40m typical + 10m buffer
-
-# Stage 3: Aggregate (typically 5-10 minutes)
-- name: aggregator
-  timeout: 15m          # 10m typical + 5m buffer
-
-# Job timeout: 20m + 50m + 15m = 85m, round up
-spec:
-  timeout: 90m          # Add another buffer for scheduling
-
-# Hard deadline: same as job timeout
-spec:
-  activeDeadlineSeconds: 5400  # 90 minutes
-```
-
-### Handling Timeout Failures
-
-When jobs timeout, they fail. Plan for recovery:
-
-```yaml
-# Strategy 1: Retry with longer timeout
-spec:
-  timeout: 1h
-  retryPolicy:
-    maxRetries: 2
-  agents:
-    - name: processor
-      image: myorg/processor:v1
-      # Second retry can have longer timeout
-      # (implement in your agent's initialization)
-
-# Strategy 2: Increase parallelism to process faster
-spec:
-  timeout: 30m
-  parallelism: 4       # Process 4 chunks in parallel instead of 1
-  agents:
-    - name: processor
-      image: myorg/processor:v1
-
-# Strategy 3: Sample input data for testing
-spec:
-  timeout: 10m
-  agents:
-    - name: processor
-      image: myorg/processor:v1
-      env:
-        - name: SAMPLE_PERCENT
-          value: "10"  # Test on 10% of data first
-```
+If a step regularly reaches its limit, split the work over more agents, or test with a sample of the data to find out why.
 
 ## Message Bus Optimization
+
+You run the message bus yourself, and your agents connect to it; Muto only passes them a topic, and a gateway address and token if the Tenant's `messageBus.type` is `a2a`. These settings are therefore made on the bus and in your agents. See [Message Bus Setup](../configuration/message-bus-setup.md).
 
 ### Message Retention Strategy
 
 Configure message retention based on your workflow:
 
-```yaml
-# NATS: Configure retention when publishing
-# Keep messages for 1 day (86400 seconds)
-nats pub acme-corp/workflow/complete \
-  '{"status":"ok"}' \
-  --max-msgs 10000 \
-  --max-bytes 1073741824 \
-  --max-age 86400s
+```bash
+# NATS: retention belongs to the JetStream stream.
+# Keep messages for 1 day, and at most 1 GB
+nats stream add workflow --subjects "tenant.tenant-a.workflow.>" \
+  --storage file --max-age 24h --max-bytes 1GB --defaults
 
-# Kafka: Configure per topic
+# Kafka: retention belongs to the topic
 kafka-configs.sh --bootstrap-server localhost:9092 \
   --entity-type topics \
-  --entity-name acme-corp-workflow \
+  --entity-name tenant.tenant-a.workflow \
   --alter \
   --add-config retention.ms=86400000
 ```
 
 ### Message Size Guidelines
 
-Keep messages small for efficiency:
+Keep messages small for efficiency. Muto prescribes no format; send a reference to the data instead of the data itself:
 
-```yaml
-# ❌ BAD: Large message (entire dataset)
-message:
-  data: "<entire CSV file contents>"  # Could be 100MB+
-
-# ✅ GOOD: Small message (reference to data)
-message:
-  status: "complete"
-  dataPath: "s3://bucket/output.csv"
-  checksum: "abc123def456"
-  sizeBytes: 1048576
+```json
+{
+  "status": "complete",
+  "dataPath": "s3://bucket/output.csv",
+  "checksum": "abc123def456",
+  "sizeBytes": 1048576
+}
 ```
 
 ### Message Ordering and Idempotency
@@ -229,7 +166,7 @@ For reliable coordination:
 
 1. **Design idempotent message handlers** (safe to process twice)
 2. **Use message IDs** to track what's been processed
-3. **Store processed message IDs** (in database or local storage)
+3. **Store processed message IDs** in a database or another place that outlives the Pod
 
 This pattern ensures that even if a message is delivered multiple times, processing it again produces the same result.
 
@@ -237,7 +174,7 @@ This pattern ensures that even if a message is delivered multiple times, process
 
 ### Key Metrics to Track
 
-Job- and agent-level metrics are implemented - see [Monitoring and Observability](../operations/monitoring-observability.md#available-metrics) for the full `muto_*` reference. Combine those with controller-runtime's built-in metrics for operator health, and container metrics (cAdvisor, kube-state-metrics) for agent resource usage:
+See [Monitoring and Observability](../operations/monitoring-observability.md#available-metrics) for the full `muto_*` reference. Combine those with controller-runtime's built-in metrics for operator health, and container metrics (cAdvisor, kube-state-metrics) for agent resource usage:
 
 ```
 # Reconciliation
@@ -251,14 +188,16 @@ workqueue_queue_duration_seconds{controller="agentjob"}            # Time waitin
 
 # Jobs and agents (muto_*)
 muto_jobs_total{tenant="...",status="succeeded|failed"}            # AgentJobs that reached a terminal state
-muto_job_duration_seconds{tenant="...",status="..."}                # AgentJob duration from start to completion
-muto_agents_running{tenant="..."}                                   # Agent pods currently running
-muto_job_queue_depth{tenant="..."}                                   # AgentJobs currently in the Running phase
+muto_job_duration_seconds{tenant="...",status="..."}               # AgentJob duration from start to completion
+muto_agents_running{tenant="..."}                                  # Agents of Running AgentJobs
+muto_job_queue_depth{tenant="..."}                                 # AgentJobs currently in the Running phase
 ```
 
 ### Alert Rules
 
-Set up Prometheus alerts for critical issues:
+The Helm chart has ready-made alerts, among others for the job failure rate and for tenants that have had at least one job `Running` for 30 minutes without a break, which can be one stuck job or a steady flow of short ones. They need the Prometheus Operator; turn them on with `metrics.prometheusRule.enabled=true`.
+
+You can add your own for critical issues:
 
 ```yaml
 # prometheus-rules.yaml
@@ -285,288 +224,211 @@ groups:
 
 ### Logging Strategy
 
-Structure logs for easy debugging:
+Let your agents write one JSON object per line, with the values of `MUTO_JOB_ID` and `MUTO_ROLE`:
+
+```json
+{"timestamp":"2026-09-03T10:30:45Z","level":"info","job":"data-pipeline","role":"processor","message":"Agent started"}
+```
 
 ```bash
-# Good: Structured JSON logs
-{"timestamp":"2026-09-03T10:30:45Z","level":"info","job":"data-pipeline","phase":"running","message":"Agent started","agent":"processor","duration":45}
+# Logs of one role
+kubectl logs -n tenant-a -l muto.io/job=data-pipeline,muto.io/role=processor --tail=-1
 
-# Extract logs by job:
-kubectl logs agentjob/data-pipeline -c processor | jq 'select(.agent=="processor")'
-
-# Filter by error
-kubectl logs agentjob/data-pipeline | jq 'select(.level=="error")'
+# Errors of all agents of a job
+kubectl logs -n tenant-a -l muto.io/job=data-pipeline --tail=-1 | jq 'select(.level=="error")'
 ```
+
+The logs are deleted with the job, so collect them outside the cluster if you need them longer.
 
 ## Cost Optimization
 
 ### 1. Right-Size Resources
 
-See Resource Sizing section above. This is the biggest cost driver.
+See [Sizing Your Requests](#sizing-your-requests) above. This is the biggest cost driver.
 
-### 2. Schedule Jobs During Off-Peak Hours
+### 2. Run Jobs During Off-Peak Hours
 
-```yaml
-# Use priority to defer low-priority jobs
-spec:
-  priority: 1              # Low priority
-  agents:
-    - name: reporting
-      image: myorg/reporting:v1
-  
-  # In your reconciler:
-  # - Check if off-peak hours
-  # - If yes, start job
-  # - If no, requeue until off-peak
-```
+Muto starts a job as soon as you create it, and has no priorities or schedules. Submit work that can wait at a time that suits you, from a scheduler you already have.
 
-### 3. Use Spot Instances for Non-Critical Jobs
+### 3. Combine Similar Work Into One Job
+
+Ten agents that do the same work can be one job instead of ten, with one status to follow:
 
 ```yaml
-# Kubernetes: Use spot instance nodeSelector
-spec:
-  nodeSelector:
-    karpenter.sh/capacity-type: spot   # Cheap but can be interrupted
-  affinity:
-    requiredDuringSchedulingIgnoredDuringExecution:
-      - labelSelector:
-          matchLabels:
-            cloud.google.com/gke-preemptible: "true"
-  tolerations:
-    - key: cloud.google.com/gke-preemptible
-      operator: Equal
-      value: "true"
-      effect: NoSchedule
-```
-
-### 4. Consolidate Jobs
-
-```yaml
-# ❌ Bad: 10 separate jobs (10x overhead)
-for i in {0..9}; do
-  kubectl apply -f job-$i.yaml
-done
-
-# ✅ Good: One job with 10 agents (less overhead)
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
   name: bulk-processing
+  namespace: tenant-a
 spec:
+  tenantRef: tenant-a
+  trigger:
+    type: manual
   agents:
-    - name: processor-0
-      image: myorg/processor:v1
-    - name: processor-1
-      image: myorg/processor:v1
-    # ... processor-2 through processor-9 ...
+    - role: processor
+      image: registry.example.com/processor:v1.0.0
+      maxReplicas: 10
 ```
 
-### 5. Cache Expensive Computations
+Use separate jobs if you want to repeat a failed part on its own.
 
-```yaml
-# Store results in shared cache
-- name: compute-expensive
-  image: myorg/compute:v1
-  env:
-    - name: CACHE_DIR
-      value: /shared/cache
-  volumeMounts:
-    - name: cache
-      mountPath: /shared/cache
+### 4. Cache Expensive Computations
 
-# Share cache across jobs
-volumes:
-  - name: cache
-    persistentVolumeClaim:
-      claimName: compute-cache
+Agents have no shared volume, and an agent's files are deleted with its Pod. Keep results that later jobs can use in object storage or a database, under a key made from the input:
+
+```bash
+set -e   # without this, a failed /app/compute would still fill the cache
+# $input is the path of a local input file
+key="s3://my-cache/$(sha256sum "$input" | cut -d' ' -f1).json"
+if ! aws s3 cp "$key" /tmp/result.json; then
+  /app/compute "$input" > /tmp/result.json
+  aws s3 cp /tmp/result.json "$key"
+fi
 ```
 
-### 6. Delete Completed Jobs Promptly
+### 5. Delete Completed Jobs
+
+Finished Pods use no CPU or memory, but they and their jobs stay in the cluster until deleted. Set a TTL on every job:
 
 ```yaml
-# Auto-cleanup after completion
 spec:
-  ttlSecondsAfterFinished: 3600  # Delete 1 hour after completion
-  # Don't set to 0 (immediate) - you won't see logs
-  # Set to reasonable value (1-7 days) based on debugging needs
+  ttlAfterCompletion: 86400  # Delete 1 day after completion
+  # 0 means never, not immediately.
+  # The logs are deleted too, so leave time for debugging.
 ```
 
 ## Scaling Strategies
 
 ### Horizontal Scaling (More Agents)
 
-For embarrassingly parallel work:
+For work that can be split, raise `maxReplicas`:
 
 ```yaml
-# Before: 1 agent, 1 hour
 spec:
   agents:
-    - name: processor
-      image: myorg/processor:v1
-
-# After: 10 agents in parallel, ~6 minutes
-spec:
-  agents:
-    - name: processor-0 through processor-9
-      image: myorg/processor:v1
-      env:
-        - name: WORKER_ID
-          value: "0" through "9"
-        - name: TOTAL_WORKERS
-          value: "10"
+    - role: processor
+      image: registry.example.com/processor:v1.0.0
+      maxReplicas: 10   # before: 1
 ```
+
+All of them start with the job, and nothing changes their number while it runs. Your image has to split the work, for example by the index in the Pod name; see [Fan-Out / Fan-In](./multi-agent-patterns.md#pattern-3-fan-out-fan-in).
 
 ### Vertical Scaling (Bigger Agents)
 
-For single-threaded work that needs more power:
-
-```yaml
-# Before: 1 CPU, 1GB memory, 1 hour
-resources:
-  requests:
-    cpu: "1"
-    memory: "1Gi"
-
-# After: 4 CPUs, 4GB memory, 15 minutes (4x faster)
-resources:
-  requests:
-    cpu: "4"
-    memory: "4Gi"
-```
-
-### Adaptive Scaling
-
-Scale based on queue depth:
+For work that can't be split, raise the defaults in the namespace's `LimitRange`, or run the job in the namespace of a Tenant with higher ones. See [Setting Requests and Limits](#setting-requests-and-limits). More CPU only helps if the program uses several threads.
 
 ### Cluster Capacity Planning
 
 Monitor cluster utilization:
 
 ```bash
-# Current usage
-kubectl describe nodes | grep -A 5 "Allocated resources"
+# Current reservations per node
+kubectl describe nodes | grep -A 8 "Allocated resources"
 
-# Project capacity needs
-# If average utilization > 70%, plan to scale cluster
-# If peak utilization > 85%, you need more headroom
-
-# Example: Monitor over time
-for i in {1..30}; do
-  date
-  kubectl describe nodes | grep -A 2 "Allocated resources" | grep "requests"
-  sleep 60
-done
+# Agents that found no room
+kubectl get pods -A -l muto.io/job --field-selector=status.phase=Pending
 ```
+
+If average utilization is above 70%, plan to add nodes. If peak utilization is above 85%, you need more headroom.
+
+A job whose Pods wait for a node is already `Running`, so its phase doesn't show that the cluster is full.
 
 ## Error Handling and Recovery
 
 ### Transient vs. Permanent Errors
 
-Design retries appropriately:
+Muto doesn't restart failed agents, so the agent has to tell the two apart:
 
-```yaml
-# ✅ Good: Retry on transient errors
-retryPolicy:
-  maxRetries: 3
-  backoffSeconds: 5
-
-agents:
-  - name: api-call
-    image: myorg/api-client:v1
-    # Transient: network timeout, service unavailable
-    # Will succeed on retry after service recovers
-
-# ❌ Bad: Don't retry permanent errors
-# Invalid input, missing files, auth errors won't be fixed by retrying
-```
-
-### Graceful Degradation
-
-Handle missing dependencies:
+- **Transient** errors, such as a network timeout or an unavailable service: retry inside the agent, a limited number of times. See [Retries](./scheduling-agent-jobs.md#retries).
+- **Permanent** errors, such as invalid input, missing files or failed authorization: write the reason to the log and exit with a non-zero code right away.
 
 ### Idempotent Operations
 
-Make jobs safe to retry:
+You repeat a failed job by submitting it again, which starts all its agents again. Make them safe to repeat:
 
-```yaml
-# Good: Idempotent (safe to run multiple times)
-- name: update-database
-  image: myorg/db-updater:v1
-  command: ["sh", "-c"]
-  args:
-    - |
-      # Upsert is idempotent
-      sqlite3 db.sqlite3 "INSERT OR REPLACE INTO results VALUES(...)"
+```bash
+# Good: an upsert has the same result every time
+psql "$db" -c "INSERT INTO results (id, value) VALUES (1, 'x')
+  ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value"
 
-# Bad: Non-idempotent (unsafe to retry)
-- name: send-notification
-  image: myorg/mailer:v1
-  command: ["sh", "-c"]
-  args:
-    - |
-      # Sends email every time; retries send duplicate emails
-      sendmail user@example.com "Job completed"
+# Bad: sends another email on each run
+echo "Job completed" | mail -s "Report" user@example.com
 ```
 
 ## Testing and Validation
 
-### Test Timeout Behavior
+### Test Failure Behavior
+
+The `postgres` image exits with an error when no password is configured, which makes it a quick test for your monitoring:
 
 ```bash
-# Create a job that will timeout
 kubectl apply -f - << 'YAML'
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
-  name: timeout-test
+  name: failure-test
+  namespace: tenant-a
 spec:
-  timeout: 10s
+  tenantRef: tenant-a
+  trigger:
+    type: manual
   agents:
-    - name: sleeper
-      image: alpine:latest
-      command: ["sleep", "30"]
+    - role: failing
+      image: postgres:16
 YAML
 
-# Watch it timeout
-kubectl get agentjob timeout-test --watch
+# Reaches "Failed"
+kubectl get agentjob failure-test -n tenant-a --watch
 
-# Should reach "Failed" with "Timeout" reason
-kubectl get agentjob timeout-test -o json | jq '.status | {phase, reason}'
+# The reason is only in the log
+kubectl logs -n tenant-a failure-test-failing
+
+kubectl delete agentjob failure-test -n tenant-a
 ```
 
-### Test Retry Behavior
+### Test a Hanging Agent
+
+`nginx` never exits, so this job stays `Running` until you delete it. Use it to check that you notice such jobs:
 
 ```bash
-# Create a job that will fail and retry
 kubectl apply -f - << 'YAML'
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
-  name: retry-test
+  name: hanging-test
+  namespace: tenant-a
 spec:
-  retryPolicy:
-    maxRetries: 3
+  tenantRef: tenant-a
+  trigger:
+    type: manual
   agents:
-    - name: flaky
-      image: alpine:latest
-      command: ["sh", "-c"]
-      args: ["[ $RANDOM -gt 16384 ] || exit 1"]  # 50% failure rate
+    - role: server
+      image: nginx:stable
 YAML
 
-# Should eventually succeed with retries
-kubectl get agentjob retry-test --watch
+kubectl get agentjob hanging-test -n tenant-a
+kubectl delete agentjob hanging-test -n tenant-a
 ```
+
+Don't use `busybox:latest` for tests like these: Muto replaces the command of exactly that image with a 30-second sleep.
 
 ### Performance Testing
 
+Write a manifest `job-template.yaml` with the name `load-test-JOB_ID` and the label `app: load-test`, and submit it several times:
+
 ```bash
-# Create jobs to test scaling
 for i in {0..9}; do
-  kubectl apply -f job-template.yaml --env JOB_ID=$i
+  sed "s/JOB_ID/$i/g" job-template.yaml | kubectl create -f -
 done
 
-# Monitor resource usage
-kubectl top pods -l app=processor --container=processor --sort-by=memory
+# Follow the jobs
+kubectl get agentjobs -n tenant-a -l app=load-test --watch
+
+# Resource usage of all agents in the namespace
+kubectl top pods -n tenant-a -l muto.io/job --sort-by=memory
+
+# Clean up
+kubectl delete agentjobs -n tenant-a -l app=load-test
 ```
 
 ## Documentation and Runbooks
@@ -577,71 +439,59 @@ Create a template for your organization:
 
 ```yaml
 # Template: standard-job.yaml
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
-  name: CHANGE_ME
-  namespace: CHANGE_ME
+  name: CHANGE_ME              # lowercase letters, digits and hyphens
+  namespace: CHANGE_ME         # the Tenant's spec.namespace
   labels:
     app: CHANGE_ME
     owner: CHANGE_ME
 spec:
-  tenant: CHANGE_ME
-  priority: 50
-  timeout: 1h              # Adjust based on workload
-  activeDeadlineSeconds: 3600
-  ttlSecondsAfterFinished: 86400
-  
-  retryPolicy:
-    maxRetries: 2
-    backoffSeconds: 30
-    maxBackoffSeconds: 300
-  
+  tenantRef: CHANGE_ME
+  trigger:
+    type: manual
   agents:
-    - name: processor
-      image: myorg/processor:CHANGE_ME
-      resources:
-        requests:
-          cpu: "500m"      # Profile and adjust
-          memory: "512Mi"
-        limits:
-          cpu: "2"
-          memory: "2Gi"
-      timeout: 55m         # Slightly less than job timeout
+    - role: processor
+      image: registry.example.com/processor:CHANGE_ME   # an image that limits its own run time
+  ttlAfterCompletion: 86400
 ```
 
-### Runbook: Debugging Failed Job
+### Runbook: Debugging a Failed Job
 
-```markdown
+````markdown
 ## Problem: Job Failed in Production
 
 ### Step 1: Get Job Status
 ```bash
-kubectl describe agentjob <job-name>
-kubectl get agentjob <job-name> -o json | jq '.status'
+# agentResults shows which agent failed
+kubectl get agentjob <job-name> -n <namespace> -o json | jq '.status'
 ```
 
-### Step 2: Check Logs
+### Step 2: Check Logs and Pods
 ```bash
-kubectl logs agentjob/<job-name> --all-containers=true --tail=500
+kubectl logs -n <namespace> -l muto.io/job=<job-name> --prefix --tail=500
+kubectl describe pods -n <namespace> -l muto.io/job=<job-name>
 ```
 
 ### Step 3: Common Issues
-- **Timeout**: Increase timeout or optimize performance
-- **OOM Kill**: Increase memory requests/limits
-- **Network Error**: Check connectivity and message bus
-- **Invalid Input**: Validate input data format
+- **Own time limit reached**: Raise the limit in the image or optimize performance
+- **OOMKilled**: Raise the memory limit in the namespace's LimitRange
+- **Network error**: Check connectivity and message bus
+- **Invalid input**: Validate input data format
+- **Pod is gone**: A Pod deleted while running counts as failed
 
 ### Step 4: Recovery
-- Fix underlying issue
-- Delete old job: `kubectl delete agentjob <job-name>`
-- Resubmit: `kubectl apply -f job.yaml`
-```
+- Save the logs, which are deleted with the job
+- Fix the underlying issue
+- Delete the old job: `kubectl delete agentjob <job-name> -n <namespace>`
+- Resubmit: `kubectl create -f job.yaml`
+````
 
 ## Next Steps
 
 - **[Scheduling Agent Jobs](./scheduling-agent-jobs.md)** - Job specification reference
 - **[Multi-Agent Patterns](./multi-agent-patterns.md)** - Orchestration patterns
-- **[Configuration](../configuration/)** - Fine-tune settings
+- **[Multi-Tenant Setup](../configuration/multi-tenant-setup.md)** - Set up tenants and their namespaces
 
 ---

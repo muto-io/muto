@@ -31,13 +31,15 @@
 │  mcp/                        Model Context Protocol layer        │
 │    server/                   MCP server wiring (mcp-go)         │
 │    tools/                    ScheduleAgentJob, GetJobStatus,     │
-│                              ListJobs, CancelJob handlers        │
+│                              CancelJob, ListActiveAgents,        │
+│                              DescribeTenant handlers             │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
 Data flow:
-- **Kubernetes**: `Claude (via MCP) -> mcp/tools -> core/scheduler -> platform/k8s -> Kubernetes CRDs`
-- **Cloud Foundry**: `Claude (via MCP) -> mcp/tools -> core/scheduler -> platform/cf -> CF Tasks`
+- **Operator on Kubernetes**: `AgentJob -> platform/k8s/reconcilers -> platform/k8s -> Pods`
+- **Operator with Cloud Foundry**: `AgentJob -> platform/k8s/reconcilers -> platform/cf -> CF Tasks`
+- **MCP server** (Kubernetes only): `Claude -> mcp/tools -> core/scheduler -> platform/k8s -> Pods`
 
 ---
 
@@ -45,7 +47,7 @@ Data flow:
 
 ### Prerequisites
 
-- [Go 1.26+](https://golang.org/dl/)
+- [Go 1.27+](https://golang.org/dl/)
 - [kind](https://kind.sigs.k8s.io/) (Kubernetes in Docker)
 - [kubectl](https://kubernetes.io/docs/tasks/tools/)
 - [Docker](https://www.docker.com/)
@@ -68,17 +70,15 @@ make build
 ./bin/muto-operator
 ```
 
-### 3. Run the MCP server
+### 3. Use the MCP server
+
+The MCP server lets Claude (or any MCP-compatible client) start and manage agents. It talks over standard input and output, so the client starts it. For Claude Code:
 
 ```bash
-./bin/muto-mcp
+claude mcp add --scope user muto -- "$PWD/bin/muto-mcp"
 ```
 
-The MCP server exposes tools that Claude (or any MCP-compatible client) can call to schedule and manage agent jobs.
-
-### 4. Use via Claude Desktop
-
-Add the MCP server to your Claude Desktop config (`~/.claude/claude_desktop_config.json`):
+For Claude Desktop, open **Settings > Developer > Edit Config** and add the server to `claude_desktop_config.json`:
 
 ```json
 {
@@ -90,7 +90,9 @@ Add the MCP server to your Claude Desktop config (`~/.claude/claude_desktop_conf
 }
 ```
 
-Claude can then call tools like `schedule_agent_job`, `get_job_status`, `list_jobs`, and `cancel_job` directly.
+Claude can then call the tools `schedule_agent_job`, `get_job_status`, `cancel_job`, `list_active_agents` and `describe_tenant`.
+
+The server starts Pods directly instead of creating `AgentJob`s, one agent per tenant at a time. See the [MCP Tools Reference](docs/api-reference/mcp-tools.md) for this and other limitations.
 
 ### Tear down
 
@@ -108,11 +110,12 @@ Muto can also run as a long-lived Cloud Foundry app. See [Cloud Foundry Deployme
 
 | Feature | Kubernetes | Cloud Foundry |
 |---------|------------|---------------|
-| State management | etcd (Kubernetes native) | Cloud Foundry app state |
+| Agents | Pods | CF tasks |
+| State | Muto resources in the Kubernetes API | The same: Tenants and AgentJobs are Kubernetes resources here too |
 | Buildpack | N/A | Binary buildpack |
-| HTTP route | Service/Ingress | CF routes (disabled with `no-route: true`) |
+| Network access to the operator | A Service for metrics | None (`no-route: true`) |
 | Health checks | Kubelet probes | CF process health checks |
-| Scaling | Replicas via Kubernetes | Single instance on CF |
+| Operator replicas | Several, with leader election | A single instance |
 
 ### Quick start on CF
 
@@ -143,16 +146,16 @@ See `deploy/cf/README.md` for full configuration reference.
 
 ## Testing
 
-Muto includes a comprehensive e2e test suite organized by platform with **50+ tests** covering both Kubernetes and Cloud Foundry:
+Muto includes an e2e test suite for each platform:
 
-### Kubernetes E2E Tests (13 tests)
+### Kubernetes E2E Tests
 - **Lifecycle**: Agent job creation, running, completion
 - **Multi-Agent**: Coordinator-worker patterns, role communication
 - **Failure Scenarios**: Pod crashes, timeouts, resource constraints, restart loops
 - **Stress Testing**: High-volume jobs, rapid churn, namespace limits
 - **Integration**: Helm deployment, A2A protocol, MCP roundtrip, tenant isolation, TTL cleanup
 
-### CloudFoundry E2E Tests (11 tests)
+### CloudFoundry E2E Tests
 - **Setup**: Real Cloud Foundry (CF on kind in CI) or a mock server
 - **Lifecycle**: Task creation, execution, completion on CF
 - **Multi-Agent**: Role orchestration and worker coordination on CF
@@ -186,10 +189,9 @@ Tests are organized by platform for clarity and independent execution:
 
 ```
 test/integration/
-├── k8s/              # Kubernetes e2e tests (13 files)
-├── cf/               # CloudFoundry e2e tests (11 files)
-├── helpers.go        # Shared test utilities
-└── README.md         # Comprehensive testing guide
+├── k8s/              # Kubernetes e2e tests and their helpers
+├── cf/               # CloudFoundry e2e tests and their helpers
+└── README.md         # Testing guide
 ```
 
 See [test/integration/README.md](test/integration/README.md) for:
@@ -197,7 +199,6 @@ See [test/integration/README.md](test/integration/README.md) for:
 - Contributing guide for new tests
 - GitHub Actions CI/CD setup
 - Debugging and troubleshooting tips
-- Performance baselines
 
 ## CRDs
 
@@ -205,7 +206,7 @@ All CRDs live in `deploy/crds/` and are in the `muto.io` API group (`v1alpha1`).
 
 ### Tenant
 
-Cluster-scoped resource that represents an isolated workload tenant.
+Cluster-scoped resource that names a tenant and the namespace its jobs run in. The operator creates that namespace if it doesn't exist.
 
 ```yaml
 apiVersion: muto.io/v1alpha1
@@ -216,12 +217,10 @@ spec:
   isolationTier: shared      # shared | dedicated
   namespace: my-team-ns
   messageBus:
-    type: nats               # nats | kafka
-    dedicated: false
+    type: nats               # nats | kafka | a2a
 ```
 
-- `shared` tier: tenants share a message bus topic pool, lower cost.
-- `dedicated` tier: tenant gets its own bus instance, stronger isolation.
+`isolationTier` is required but not acted on: `dedicated` gives a tenant no isolation that `shared` doesn't. For `messageBus`, see [Message Bus](#message-bus).
 
 ### AgentJob
 
@@ -238,16 +237,17 @@ spec:
   agents:
     - role: worker
       image: ghcr.io/my-org/agent:latest
-      maxReplicas: 3
+      maxReplicas: 3         # how many agents to start
   trigger:
-    type: event
-    source: github.pr.opened
+    type: manual
   messageBus:
     topic: tenant.my-team.summarise-pr-42
   ttlAfterCompletion: 300
 ```
 
-Status phases: `Pending -> Running -> Succeeded | Failed`
+The job starts once, as soon as it is created. `trigger.type` also accepts `cron` and `event`, but they are not acted on. The job must be in its Tenant's `spec.namespace`.
+
+Status phases: `Pending -> Running -> Succeeded | Failed`, then `Terminating` if `ttlAfterCompletion` is set
 
 ### AgentFleet
 
@@ -266,42 +266,30 @@ spec:
     - review-pr-43
 ```
 
-The fleet reconciler aggregates `runningJobs`, `completedJobs`, and `totalJobs` into its status.
+The fleet reconciler counts `runningJobs`, `completedJobs`, and `totalJobs` in its status. It recounts when the fleet itself changes, not when one of its jobs does, so the counts can be out of date.
 
 ---
 
 ## Message Bus
 
-Muto ships two MessageBus implementations behind a pluggable interface (`core/messaging`).
+Muto doesn't run a message bus or connect to one. If your agents exchange messages, you run a broker such as NATS or Kafka, and your agents connect to it. On Kubernetes, the operator passes them the job's `spec.messageBus.topic` in `MUTO_MESSAGEBUS_TOPIC`.
 
-| Backend | Use case | Default |
-|---------|----------|---------|
-| **NATS** | Simple tasks, low latency, single-region | Yes |
-| **Kafka** | High-throughput, replay, cross-region fan-out | Optional |
+The Tenant's `spec.messageBus.type` is required, but `nats` and `kafka` are not acted on. `a2a` has [requirements of its own](docs/api-reference/crd-types.md#a2a-tenants).
 
-The active bus is selected per-Tenant via `spec.messageBus.type`. A registry (`core/messaging/registry.go`) maps the string to the correct factory, making it straightforward to add new backends.
-
-To add a custom backend implement the `MessageBus` interface and register it:
-
-```go
-messaging.Register("my-bus", func(cfg messaging.Config) (messaging.MessageBus, error) {
-    return newMyBus(cfg)
-})
-```
+Agents written in Go can use the NATS and Kafka clients in `core/messaging`. See [Message Bus Setup](docs/configuration/message-bus-setup.md).
 
 ---
 
 ## Multi-Tenancy
 
-Muto enforces tenant isolation at two levels:
+Muto runs each tenant's jobs in a place of their own:
 
-| Level | Shared tier | Dedicated tier |
-|-------|-------------|----------------|
-| Namespace | Shared cluster namespace | Tenant-owned namespace |
-| Message bus | Shared NATS/Kafka, prefixed topics | Dedicated bus instance |
-| Agent pods | Co-scheduled | Node-affinity / taint-based |
+- **Kubernetes**: the Tenant's `spec.namespace`. The operator starts no agents for a job outside of it.
+- **Cloud Foundry**: a space or an org named after the tenant, which you create. The operator's `CF_ISOLATION_TIER` decides which, for all tenants.
 
-Topic naming is enforced by `core/tenant`: every topic is automatically prefixed with `tenant.<tenantID>.` so jobs from different tenants never collide on the bus.
+It enforces nothing else. Network policies, quotas, access control and a separate message bus are up to you: see [Multi-Tenant Setup](docs/configuration/multi-tenant-setup.md#what-you-still-have-to-set-up-yourself).
+
+Start topic names with `tenant.<tenant>.` so that tenants don't collide on a shared bus. This is a convention: Muto passes the topic on unchanged and doesn't check it.
 
 ---
 
@@ -327,8 +315,8 @@ cmd/            Binary entry points
 core/           Domain logic (no Kubernetes imports)
 mcp/            MCP server and tool handlers
 platform/       Infrastructure adapters (Kubernetes, CF)
-deploy/         CRD manifests, kind config, RBAC
-test/           Integration test suite
+deploy/         CRD manifests, Helm chart, CF manifest, kind config, RBAC
+test/           Integration, Helm chart and documentation tests
 skills/         Claude skill definitions
 ```
 

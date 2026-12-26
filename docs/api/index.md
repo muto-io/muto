@@ -1,372 +1,119 @@
 # Muto API Documentation
 
-Welcome to the Muto API Reference. This documentation covers all APIs for interacting with Muto: Kubernetes CRDs, messaging protocols, webhooks, and MCP tools for LLM integration.
+| API | Purpose |
+|-----|---------|
+| **[CRD API](#crd-api)** | Define tenants, agent jobs and fleets as Kubernetes resources |
+| **[Agent environment](#agent-environment)** | What Muto passes to the agents it starts |
+| **[MCP Tools](#mcp-tools)** | Start and monitor agents from Claude and other MCP clients |
 
----
-
-## API Overview
-
-Muto provides multiple APIs for different use cases:
-
-| API | Purpose | Audience | Type |
-|-----|---------|----------|------|
-| **[CRD API](#crd-api)** | Define and manage agent jobs, tenants, and fleets | Kubernetes users | REST (via kubectl) |
-| **[Message API](#message-api)** | Inter-agent communication and message bus protocol | Agent developers | Message-oriented |
-| **[Webhook API](#webhook-api)** | Event notifications and job lifecycle hooks | Integration engineers | REST webhooks |
-| **[MCP Tools](#mcp-tools)** | Schedule and monitor jobs from Claude and LLM clients | LLM applications | MCP protocol |
+Muto has no HTTP API of its own: the CRDs are served by the Kubernetes API server, and the MCP server talks over stdio. It [sends no webhooks](../api-reference/webhook-api.md).
 
 ---
 
 ## CRD API
 
-The CRD API defines Kubernetes Custom Resources for Muto. Use these to declare agent workloads, define tenants, and configure scheduling behavior.
+Three kinds in `muto.io/v1alpha1`:
 
-### Core Resources
+- **Tenant** (cluster-scoped) names a tenant and the namespace its jobs run in.
+- **AgentJob** (namespaced) runs one or more agents to completion, in its Tenant's namespace.
+- **AgentFleet** (namespaced) counts the state of a list of jobs.
 
-**Tenant** - A logical boundary with isolated compute, messaging, and RBAC
-- **Kind**: `muto.io/v1alpha1/Tenant`
-- **Scope**: Cluster
-- **Purpose**: Define a scheduling tenant with isolation configuration
-- **Example**: 
-  ```yaml
-  apiVersion: muto.io/v1alpha1
-  kind: Tenant
-  metadata:
-    name: my-tenant
-  spec:
-    namespace: agents-my-tenant
-    isolationTier: dedicated
-    messageBus:
-      type: nats
-  ```
+```yaml
+apiVersion: muto.io/v1alpha1
+kind: Tenant
+metadata:
+  name: my-tenant
+spec:
+  namespace: agents-my-tenant
+  isolationTier: shared
+  messageBus:
+    type: nats
+---
+apiVersion: muto.io/v1alpha1
+kind: AgentJob
+metadata:
+  name: my-job
+  namespace: agents-my-tenant
+spec:
+  tenantRef: my-tenant
+  trigger:
+    type: manual
+  agents:
+    - role: coordinator
+      image: registry.example.com/coordinator:v1.0.0
+```
 
-**AgentJob** - A unit of agent work to be scheduled
-- **Kind**: `muto.io/v1alpha1/AgentJob`
-- **Scope**: Namespaced
-- **Purpose**: Trigger and manage one or more agents
-- **Example**:
-  ```yaml
-  apiVersion: muto.io/v1alpha1
-  kind: AgentJob
-  metadata:
-    name: example-job
-  spec:
-    tenantRef: my-tenant
-    trigger:
-      type: manual
-    agents:
-      - role: coordinator
-        image: myregistry/coordinator:latest
-        maxReplicas: 1
-  ```
+The operator creates the Tenant's namespace, so apply the Tenant first and wait until it is ready:
 
-**AgentFleet** - Group related AgentJobs for coordinated operations
-- **Kind**: `muto.io/v1alpha1/AgentFleet`
-- **Scope**: Namespaced
-- **Purpose**: Manage collections of agent jobs as a single unit
-- **Example**:
-  ```yaml
-  apiVersion: muto.io/v1alpha1
-  kind: AgentFleet
-  metadata:
-    name: my-fleet
-  spec:
-    tenantRef: my-tenant
-    jobRefs:
-      - job-1
-      - job-2
-  ```
-
-### Key Concepts
-
-**Isolation Tiers**
-- `shared`: Tenant shares the controller's message bus infrastructure
-- `dedicated`: Tenant gets its own message bus instance
-
-**Trigger Types**
-- `event`: Job triggered by incoming message on a topic
-- `cron`: Job triggered on a schedule (source is a cron expression)
-- `manual`: Job triggered explicitly via API or MCP tool
-
-**Job Phases**
-- `Pending`: Job created, agents not yet spawned
-- `Running`: Agents are active
-- `Succeeded`: All agents completed successfully
-- `Failed`: One or more agents failed
-- `Terminating`: Cleanup in progress, pods being deleted
-
-### Full Reference
-
-[:octicons-book-24: **CRD Type Reference**](../api-reference/crd-types.md) - Complete field specifications, validation rules, and examples
-
-**Useful kubectl Commands**
 ```bash
-# View CRD definitions
-kubectl get crd | grep muto.io
-
-# Explain resource fields
-kubectl explain agentjob.spec
-kubectl explain agentjob.spec.agents
-kubectl explain tenant.spec.isolationTier
-
-# Create resources
 kubectl apply -f tenant.yaml
+kubectl wait --for=jsonpath='{.status.ready}'=true tenant/my-tenant
 kubectl apply -f agentjob.yaml
 
-# Query resources
 kubectl get agentjobs -n agents-my-tenant
-kubectl describe agentjob my-job -n agents-my-tenant
+kubectl explain agentjob.spec.agents
 ```
+
+[:octicons-book-24: **CRD Type Reference**](../api-reference/crd-types.md) - every field, and what the operator does with it
+
+[:octicons-file-24: **openapi.yaml**](./openapi.yaml) - the same schemas as OpenAPI 3.0 components
+
+`v1alpha1` may change incompatibly.
 
 ---
 
-## Message API
+## Agent Environment
 
-The Message API defines inter-agent communication protocols and message bus semantics. Agents use this API to send and receive messages on the message bus.
+On Kubernetes, each agent Pod gets its tenant, role, job name and message bus topic as [environment variables](../configuration/environment-variables.md#injected-into-agent-containers). On Cloud Foundry, apps that Muto pushes get only the tenant and role.
 
-### Protocol Overview
-
-- **Transport**: NATS JetStream, Apache Kafka, or RabbitMQ
-- **Message Format**: JSON with metadata headers
-- **Routing**: Topic-based pub/sub with tenant isolation
-- **Guarantees**: At-least-once delivery (with idempotency support)
-
-### Message Structure
-
-```json
-{
-  "messageId": "msg-uuid",
-  "timestamp": "2026-09-05T12:00:00Z",
-  "sender": "coordinator",
-  "topic": "tenant.my-tenant.work-queue",
-  "headers": {
-    "correlation-id": "job-123",
-    "priority": "high"
-  },
-  "payload": {
-    "task": "process-data",
-    "data": {...}
-  }
-}
-```
-
-### Message Bus Types
-
-| Bus | Latency | Throughput | Durability | Use Case |
-|-----|---------|-----------|-----------|----------|
-| **NATS JetStream** | Very Low | Medium | Configurable | Low-latency, simple agent tasks |
-| **Apache Kafka** | Low | Very High | High | Complex pipelines, high throughput |
-
-RabbitMQ is not implemented - `core/messaging` only has NATS and Kafka backends. See [Message Bus Setup](../configuration/message-bus-setup.md) for what's actually wired up today (neither backend is used in production yet).
-
-### Full Reference
-
-[:octicons-book-24: **Message API Reference**](../api-reference/message-api.md) - Complete message format, routing rules, and examples
-
----
-
-## Webhook API
-
-There is no webhook delivery mechanism in Muto today - no event notifications are sent when agent jobs change state, and none of the configuration below is real.
-
-See [Webhook API Reference](../api-reference/webhook-api.md) for what's confirmed missing and what building one would take.
+Muto runs no message broker, publishes no messages and defines no message format. Agents that need to talk to each other connect to a broker you run. See the [Message API Reference](../api-reference/message-api.md) and [Message Bus Setup](../configuration/message-bus-setup.md).
 
 ---
 
 ## MCP Tools
 
-The MCP (Model Context Protocol) Tools API enables Claude and other LLM clients to interact with Muto. Use these tools in your Claude sessions to schedule jobs, check status, and manage workloads.
+`muto-mcp` lets Claude and other MCP clients start, check and cancel agents. It creates Pods directly, on Kubernetes only: it doesn't create `AgentJob` resources, and it only knows the jobs started since it was launched.
 
 ### Available Tools
 
-**ScheduleJob** - Create and schedule a new agent job
+| Tool | Arguments | Purpose |
+|---|---|---|
+| `schedule_agent_job` | `job_id`, `tenant_id`, `image`, `trigger_source`, `ttl` | Start an agent |
+| `get_job_status` | `job_id` | Phase of a job |
+| `cancel_job` | `job_id` | Delete a job's Pod |
+| `list_active_agents` | `tenant_id` | Jobs of a tenant that haven't finished |
+| `describe_tenant` | `tenant_id` | Number of those jobs |
+
+All arguments are required, but `trigger_source` and `ttl` are not acted on. Arguments of `schedule_agent_job`, for example:
+
 ```json
 {
-  "tool": "ScheduleJob",
-  "parameters": {
-    "tenantRef": "my-tenant",
-    "trigger": "manual",
-    "agents": [
-      {
-        "role": "coordinator",
-        "image": "myregistry/coordinator:latest"
-      }
-    ]
-  }
+  "job_id": "my-job",
+  "tenant_id": "my-tenant",
+  "image": "registry.example.com/worker:v1.0.0",
+  "trigger_source": "manual",
+  "ttl": 0
 }
 ```
 
-**GetJobStatus** - Retrieve current status of a job
-```json
-{
-  "tool": "GetJobStatus",
-  "parameters": {
-    "jobId": "my-job",
-    "jobNamespace": "agents-my-tenant"
-  }
-}
-```
-
-**ListJobs** - List active jobs for a tenant
-```json
-{
-  "tool": "ListJobs",
-  "parameters": {
-    "tenantRef": "my-tenant",
-    "phase": "Running"
-  }
-}
-```
-
-**CancelJob** - Cancel a running or pending job
-```json
-{
-  "tool": "CancelJob",
-  "parameters": {
-    "jobId": "my-job",
-    "jobNamespace": "agents-my-tenant"
-  }
-}
-```
-
-**DescribeTenant** - Get tenant configuration and status
-```json
-{
-  "tool": "DescribeTenant",
-  "parameters": {
-    "tenantRef": "my-tenant"
-  }
-}
-```
+A tenant can have one agent at a time this way: the next job fails until the Pod of the previous one is deleted. See [Limitations](../api-reference/mcp-tools.md#limitations).
 
 ### MCP Server Setup
 
-Install the Muto MCP server in your Claude or LLM environment:
+The server uses your current Kubernetes context and starts agents in the namespace `MUTO_NAMESPACE` (default `default`). Build it from a clone of the repository and register it with Claude Code:
 
 ```bash
-# Via npm (recommended)
-npm install @muto-io/mcp-server
-
-# Via Claude Code
-claude mcp add @muto-io/mcp-server --config "serverUrl=http://localhost:3000"
+make build
+claude mcp add --scope user muto -- "$PWD/bin/muto-mcp"
 ```
 
-### Full Reference
-
-[:octicons-book-24: **MCP Tools Reference**](../api-reference/mcp-tools.md) - Complete tool specifications, authentication, and integration examples
-
----
-
-## API Reference Documents
-
-For detailed specifications, use these reference documents:
-
-| Document | Coverage | Best For |
-|----------|----------|----------|
-| [CRD Type Reference](../api-reference/crd-types.md) | Complete Kubernetes CRD schemas with all fields and validation | Defining resource manifests, understanding field constraints |
-| [Message API Reference](../api-reference/message-api.md) | Message format, routing, headers, and protocol behavior | Building agents, implementing message handlers |
-| [Webhook API Reference](../api-reference/webhook-api.md) | Why no webhook mechanism exists yet, and what building one would take | Understanding the current gap before building a notification integration |
-| [MCP Tools Reference](../api-reference/mcp-tools.md) | Tool specifications, parameters, and response formats | LLM integration, scheduling from Claude |
-
----
-
-## Getting Started with APIs
-
-### For Kubernetes Users
-
-1. Review [Concepts](../getting-started/concepts.md) to understand terminology
-2. Read [CRD Type Reference](../api-reference/crd-types.md) to learn resource fields
-3. Check [Usage Examples](../usage/examples/) for real-world YAML manifests
-4. Follow [Scheduling Agent Jobs](../usage/scheduling-agent-jobs.md) for practical guidance
-
-### For Integration Engineers
-
-1. Read [Webhook API Reference](../api-reference/webhook-api.md) - there's no webhook delivery mechanism yet, so this covers what you'd need to build instead
-2. Review [Message API Reference](../api-reference/message-api.md) for the one real integration point today
-4. Use [Troubleshooting Guide](../operations/troubleshooting.md) if webhooks don't fire
-
-### For LLM Application Developers
-
-1. Install the [MCP Server](../api-reference/mcp-tools.md#mcp-server-setup)
-2. Review [MCP Tools Reference](../api-reference/mcp-tools.md) for available tools
-3. Use the tools in your Claude or LLM session to schedule and monitor jobs
-4. See [Multi-Agent Patterns](../usage/multi-agent-patterns.md) for advanced coordination
-
-### For Agent Developers
-
-1. Study [Message API Reference](../api-reference/message-api.md)
-2. Implement message handlers in your agent code
-3. Review [Usage Examples](../usage/examples/) for reference implementations
-4. Check [Architecture: Messaging](../architecture/messaging.md) for design patterns
-
----
-
-## OpenAPI Specification
-
-The Muto CRD API is fully described in OpenAPI 3.0 format for tooling integration:
-
-[:octicons-file-24: **openapi.yaml**](./openapi.yaml) - Machine-readable OpenAPI spec for Muto CRDs
-
-Use this spec with tools like:
-- Swagger UI for interactive documentation
-- Code generators (openapi-generator, kubebuilder)
-- API mocking and testing frameworks
-
----
-
-## API Versions & Stability
-
-| API | Version | Status | Stability |
-|-----|---------|--------|-----------|
-| CRD API | `muto.io/v1alpha1` | Alpha | Unstable (breaking changes possible) |
-| Message API | `v1` | Stable | Stable |
-| Webhook API | `v1` | Stable | Stable |
-| MCP Tools | `v1` | Stable | Stable |
-
-The CRD API is in alpha and may change. Stable APIs (Message, Webhook, MCP) maintain backward compatibility.
-
----
-
-## API Rate Limits & Quotas
-
-| Resource | Limit | Notes |
-|----------|-------|-------|
-| Message rate | Unlimited | Limited by message bus capacity |
-| MCP tool calls | Unlimited | Limited by MCP server resources |
-
----
-
-## Error Handling
-
-All APIs use standard HTTP status codes:
-
-| Code | Meaning | Example |
-|------|---------|---------|
-| 200 | Success | Job created, status retrieved |
-| 201 | Created | New resource created |
-| 400 | Bad Request | Invalid YAML, missing required fields |
-| 401 | Unauthorized | Missing or invalid authentication |
-| 403 | Forbidden | Insufficient permissions for resource |
-| 404 | Not Found | Job or tenant does not exist |
-| 409 | Conflict | Resource already exists or state conflict |
-| 500 | Server Error | Internal server error |
-
----
-
-## Support & Issues
-
-**Having trouble with the APIs?**
-
-- Check the [Troubleshooting Guide](../operations/troubleshooting.md)
-- Review relevant [API Reference](../api-reference/)
-- Search [GitHub Issues](https://github.com/muto-io/muto/issues)
-- Ask in [GitHub Discussions](https://github.com/muto-io/muto/discussions)
+[:octicons-book-24: **MCP Tools Reference**](../api-reference/mcp-tools.md)
 
 ---
 
 ## Next Steps
 
-- 📖 Read the [Getting Started Guide](../getting-started/quick-start.md)
-- 🏗️ Review [Architecture Documentation](../architecture/)
-- 💡 Explore [Usage Examples](../usage/examples/)
-- 🔧 Check [Configuration Reference](../configuration/)
+- [Quick Start](../getting-started/quick-start.md)
+- [Scheduling Agent Jobs](../usage/scheduling-agent-jobs.md)
+- [Troubleshooting](../operations/troubleshooting.md)
+- [GitHub Issues](https://github.com/muto-io/muto/issues)

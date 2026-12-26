@@ -3,10 +3,12 @@
 ## Overview
 
 The Muto project uses comprehensive E2E tests to validate functionality across different deployment platforms:
-- **Kubernetes (K8s):** Primary platform using `kind` (Kubernetes in Docker) for local testing
-- **Cloud Foundry (CF):** Alternative platform with mocked infrastructure for CI
+- **Kubernetes (K8s):** Primary platform, tested against k3s or `kind` (Kubernetes in Docker)
+- **Cloud Foundry (CF):** Alternative platform, tested against CF on kind or a mock CF server
 
-E2E tests run as a separate workflow (`e2e-tests.yml`) triggered by changes to core platform code, integration tests, or on a weekly schedule.
+The E2E tests are the integration suites in `test/integration/`; there is no separate E2E code. `make test-e2e` runs both.
+
+E2E tests run as a separate workflow (`e2e-tests.yml`) triggered by changes to core platform code or integration tests, and weekly.
 
 ---
 
@@ -19,19 +21,20 @@ K8s and CF E2E tests run in parallel (no job dependencies) using isolated kubeco
 ### Kubernetes E2E Tests
 
 **Setup:**
-- Uses `kind` cluster (Kubernetes in Docker)
-- Requires Docker socket access
-- Uses testcontainers for dependency management
-- A2A Gateway integration for advanced use cases
+- In CI, a `kind` cluster created by the workflow (`MUTO_USE_EXISTING_CLUSTER=true`)
+- Without that variable, the suite starts its own k3s cluster with testcontainers
+- Both need a Docker daemon
+- The suite installs the CRDs from `deploy/crds/` and runs the reconcilers in-process
 
-**Environment Variables:**
+**Environment Variables (as set in CI):**
 ```bash
-MUTO_A2A_GATEWAY_IMAGE=ghcr.io/a2aprotocol/a2a-gateway:v0.1.0
 DOCKER_HOST=unix:///var/run/docker.sock
 TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 KUBECONFIG=/tmp/kubeconfig-k8s-e2e
 MUTO_USE_EXISTING_CLUSTER=true
 ```
+
+`MUTO_A2A_GATEWAY_IMAGE` defaults to `registry.k8s.io/pause:3.10` in the suite, a placeholder for the gateway.
 
 **Execution:**
 ```bash
@@ -75,9 +78,9 @@ No Cloud Foundry anomalies are currently tracked.
 ### Prerequisites
 
 ```bash
-# Install required tools
-kind version                           # Check if installed
-kubectl version                        # Check if installed
+# Check the required tools
+kind version
+kubectl version --client
 docker ps                              # Verify Docker daemon
 
 # Install kind if needed
@@ -107,7 +110,7 @@ make kind-down
 # Run with mocked infrastructure (no CF required)
 make test-integration-cf
 
-# With real CF credentials (optional)
+# Against a real CF (optional; admin user, see test/integration/README.md)
 export CF_E2E_API_URL="https://api.your-cf.com"
 export CF_E2E_USERNAME="admin"
 export CF_E2E_PASSWORD="password"
@@ -120,8 +123,8 @@ make test-integration-cf
 # Run both K8s and CF E2E tests
 make test-e2e
 
-# Run with specific timeout
-make test-integration-k8s TIMEOUT=15m
+# The CF suite timeout can be overridden; the K8s one is fixed at 20m in the Makefile
+make test-integration-cf CF_TEST_TIMEOUT=20m
 ```
 
 ---
@@ -136,31 +139,24 @@ make test-integration-k8s TIMEOUT=15m
   - `core/**`
   - `test/integration/**`
   - `.github/workflows/e2e-tests.yml`
+  - `Makefile`
   - `go.mod` or `go.sum`
 - Push to `main` branch (same paths)
 - Weekly schedule: Monday 2:00 AM UTC
 
-**Job Timeouts:**
-```yaml
-k8s-e2e:
-  timeout-minutes: 15  # Total job timeout
-  steps:
-    - Create cluster: 10m
-    - Run tests: 10m   # Individual step timeout
+**Timeouts (minutes):**
 
-cf-e2e:
-  timeout-minutes: 15  # Total job timeout
-  steps:
-    - Setup: 5m
-    - Run tests: 10m   # Individual step timeout
-```
+| Job | Job timeout | Step timeouts |
+|-----|-------------|---------------|
+| `k8s-e2e` | 15 | create cluster 10, run tests 10 |
+| `cf-e2e` | 45 | set up CF 30, run tests 22 (`CF_TEST_TIMEOUT=20m`) |
 
 ### Artifacts
 
-Both K8s and CF jobs upload test results:
-- Location: `test-results/{platform}/`
+Both jobs upload their results:
+- Artifacts: `k8s-test-results` and `cf-test-results`, from `test-results/<suite>/`
 - Retention: 30 days
-- Format: Log files from Ginkgo test framework
+- Content: `results.log` and the Ginkgo `report.json`
 
 ---
 
@@ -169,36 +165,38 @@ Both K8s and CF jobs upload test results:
 ### Kubernetes E2E Tests
 
 **Areas Covered:**
-- Operator deployment and lifecycle
-- Custom Resource Definition (CRD) validation
-- A2A Gateway integration
-- Tenant management
-- Agent fleet operations
-- Networking and service discovery
+- Tenant, AgentJob and AgentFleet resources and their reconcilers
+- AgentJob lifecycle and TTL cleanup
+- Multi-agent jobs, failure and stress scenarios
+- Tenant isolation
+- A2A gateway provisioning
+- MCP tool round trip
+- Tracing
 
-**Test Files:**
+**Test Files** (excerpt):
 ```
 test/integration/k8s/
-├── operator_test.go           # Operator lifecycle tests
-├── a2a_gateway_test.go        # A2A Gateway integration
-├── tenant_management_test.go  # Tenant CRUD operations
-├── agent_fleet_test.go        # Fleet management
+├── agentjob_lifecycle_test.go
+├── a2a_gateway_test.go
+├── tenant_test.go
+├── isolation_test.go
+├── ttl_cleanup_test.go
 └── ...
 ```
 
 ### Cloud Foundry E2E Tests
 
 **Areas Covered:**
-- CF deployment compatibility
-- Mocked infrastructure validation
-- Service binding and configuration
-- Application lifecycle
+- CF adapter agent lifecycle
+- CF tasks: success, failure, cancellation
+- Multi-agent jobs, tenant isolation, stress and cleanup
 
-**Test Files:**
+**Test Files** (excerpt):
 ```
 test/integration/cf/
-├── deployment_test.go     # CF deployment tests
-├── service_test.go        # Service binding tests
+├── e2e_adapter_test.go
+├── e2e_job_lifecycle_test.go
+├── e2e_isolation_test.go
 └── ...
 ```
 
@@ -208,7 +206,7 @@ test/integration/cf/
 
 **Problem:** Cluster creation times out
 ```bash
-# Solution: Increase timeout or recreate cluster
+# Solution: recreate the cluster
 make kind-down
 sleep 5
 make kind-up
@@ -224,13 +222,18 @@ export DOCKER_HOST=unix:///var/run/docker.sock
 
 ### Namespace Stuck in Terminating
 
-**Problem:** Tests hang during namespace cleanup
-```bash
-# Workaround: Check namespace status
-kubectl get namespace muto-test -o json | jq .status
+**Problem:** Namespaces of an interrupted run stay in `Terminating`
 
-# Force delete if necessary (last resort)
-kubectl delete namespace muto-test --grace-period=0 --force
+The `AgentJob` and `Tenant` finalizers are removed by the reconcilers, which stop with the test process.
+```bash
+# Find leftover test namespaces and what is still in them
+kubectl get namespaces -l muto.io/integration-test
+kubectl get agentjobs -A
+kubectl get tenants
+
+# On a disposable kind cluster, start over
+make kind-down
+make kind-up
 ```
 
 ### Memory Issues

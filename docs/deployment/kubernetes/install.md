@@ -7,25 +7,23 @@ Deploy Muto to a production Kubernetes cluster.
 ### Kubernetes Cluster Requirements
 
 - **Kubernetes version:** 1.24 or later
-- **Cluster size:** Minimum 3 nodes (1 control-plane, 2 workers)
-- **Resources per node:** 2 CPU, 4GB memory minimum
-- **Network:** Ingress controller installed (optional, for external access)
-- **Storage:** Persistent volumes available (for logs, state)
+- **Resources:** The operator requests 100m CPU and 64Mi memory by default. Size the nodes for your agents, which run as Pods.
+- **Storage:** None. The operator keeps its state in the custom resources.
 - **RBAC:** Cluster-admin access for initial setup
 
 ### Required Tools
 
 - **kubectl:** Version matching your cluster (within 1 minor version)
 - **Helm:** Version 3.10 or later
-- **Networking:** Cluster-wide networking enabled (CNI plugin installed)
+- **git:** To get the chart
 
 ### Image Registry Access
 
-Muto images must be accessible to your cluster:
+The cluster must be able to pull the operator image, by default `ghcr.io/muto-io/muto-operator:latest`:
 
-- **Public registry:** Docker Hub images (`muto-io/muto-operator:v0.1.0`, etc.)
-- **Private registry:** Configure image pull secrets if using private registry
-- **Air-gapped:** Build and push images to local registry (see [building images](../../getting-started/installation.md#docker-images))
+- **GitHub registry:** Each commit on `main` is published as `latest` and as `sha-<short commit>`.
+- **Your own registry:** If your cluster can't pull from `ghcr.io/muto-io`, for example because it is air-gapped, [build and push the images](../../getting-started/installation.md#build-docker-images) to your registry and set `image.repository` and `image.tag` in Step 3.
+- **Private registry:** Configure an image pull secret, see Step 2.
 
 ## Step 1: Prepare the Cluster
 
@@ -42,7 +40,7 @@ kubectl create namespace muto-system
 Ensure you have cluster-admin access:
 
 ```bash
-kubectl auth can-i create clusterrolebindings --as=system:serviceaccount:muto-system:muto-operator
+kubectl auth can-i '*' '*' --all-namespaces
 ```
 
 Expected output: `yes`
@@ -60,26 +58,42 @@ kubectl create secret docker-registry muto-registry \
   -n muto-system
 ```
 
+Then name it in the `values.yaml` you install with in Step 3:
+
+```yaml
+imagePullSecrets:
+  - name: muto-registry
+```
+
+This covers the operator image only. For agent images from a private registry, create such a secret in the tenant's namespace too and add it to the `imagePullSecrets` of that namespace's `default` ServiceAccount, which the agent Pods use.
+
 ## Step 3: Install Muto Using Helm
 
 ### Chart Location
 
-The release workflow publishes the chart to `oci://ghcr.io/muto-io/charts/muto`. Helm pulls OCI charts directly, so no `helm repo add` is needed.
+Install the chart from a clone of the repository. The release workflow publishes it to an OCI registry only for version tags, and there is no release yet.
+
+```bash
+git clone https://github.com/muto-io/muto.git
+cd muto
+```
 
 ### Install Muto
 
-Basic installation with default values:
+Run one of the following from the root of the clone.
+
+**Default values:**
 
 ```bash
-helm install muto-operator oci://ghcr.io/muto-io/charts/muto \
+helm install muto-operator ./deploy/helm/muto \
   --namespace muto-system \
   --create-namespace
 ```
 
-**Custom namespace:**
+**Custom namespace** (replace `muto-system` in the rest of this guide):
 
 ```bash
-helm install muto-operator oci://ghcr.io/muto-io/charts/muto \
+helm install muto-operator ./deploy/helm/muto \
   --namespace my-operators \
   --create-namespace
 ```
@@ -87,10 +101,12 @@ helm install muto-operator oci://ghcr.io/muto-io/charts/muto \
 **With custom values file:**
 
 ```bash
-helm install muto-operator oci://ghcr.io/muto-io/charts/muto \
+helm install muto-operator ./deploy/helm/muto \
   -f values.yaml \
   --namespace muto-system
 ```
+
+See the [Helm Chart Reference](./helm-chart.md#values-reference) for all values.
 
 ### Verify Installation
 
@@ -110,51 +126,43 @@ Check CRDs are registered:
 kubectl get crd | grep muto.io
 
 # Expected output:
+# agentfleets.muto.io                   2026-09-03T10:00:00Z
 # agentjobs.muto.io                     2026-09-03T10:00:00Z
 # tenants.muto.io                       2026-09-03T10:00:00Z
-# agentfleets.muto.io                   2026-09-03T10:00:00Z
 ```
 
 ## Step 4: Configure Muto
 
-### Set Up Message Bus
+### Message Bus
 
-Configure message bus (NATS or Kafka) in `values.yaml`:
-
-```yaml
-messagebus:
-  type: nats
-  nats:
-    url: nats://nats.default.svc.cluster.local:4222
-    maxReconnect: 10
-```
-
+The operator needs no message bus and doesn't connect to one, so the chart has no values for it. If your agents exchange messages over NATS or Kafka, run the broker yourself and have the agents connect to it. Muto only passes them a topic name, in `MUTO_MESSAGEBUS_TOPIC`; an `AgentJob` can't set other environment variables.
 
 ### Create Tenant
 
-Create your first tenant:
+Create your first tenant. A `Tenant` is cluster-scoped; `spec.namespace` is where its jobs run, and the operator creates that namespace if it doesn't exist:
 
 ```bash
 kubectl apply -f - <<'EOF'
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
 kind: Tenant
 metadata:
   name: default-tenant
-  namespace: muto-system
 spec:
-  namespace: default
-  messageBusConfig:
-    topicPrefix: "default-tenant"
-  resourceQuota:
-    jobs: 1000
-    agents: 5000
+  namespace: default-tenant
+  isolationTier: shared
+  messageBus:
+    type: nats
 EOF
 ```
 
-Verify tenant is created:
+`isolationTier` and `messageBus.type` have to be set, although nothing acts on these two values; see the [CRD reference](../../api-reference/crd-types.md#tenant).
+
+Verify that the tenant is ready and its namespace exists:
 
 ```bash
-kubectl get tenants -n muto-system
+kubectl get tenant default-tenant -o jsonpath='{.status.ready}'
+# Expected: true
+kubectl get namespace default-tenant
 ```
 
 ## Step 5: Verify Deployment
@@ -173,39 +181,47 @@ curl http://localhost:8081/readyz
 
 ### Test Basic Job Scheduling
 
-Create a test agent job:
+Create a test agent job, in the tenant's namespace:
 
 ```bash
 kubectl apply -f - <<'EOF'
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
   name: test-deployment
+  namespace: default-tenant
 spec:
-  tenant: default-tenant
+  tenantRef: default-tenant
+  trigger:
+    type: manual
   agents:
-    - name: test-agent
-      image: alpine:latest
-      command: ["echo"]
-      args: ["Muto deployment successful!"]
-  timeout: 30s
+    - role: test-agent
+      image: hello-world:latest
 EOF
 ```
 
-Monitor job:
+On Kubernetes an agent runs its image's own entrypoint; here, `hello-world` prints a message and exits. (The image `busybox:latest` is an exception: Muto makes it sleep for 30 seconds.)
+
+Monitor the job and read the output of its Pod, which is named `<job>-<role>`:
 
 ```bash
-kubectl get agentjobs
-kubectl describe agentjob test-deployment
-kubectl logs agentjob/test-deployment
+kubectl get agentjobs -n default-tenant
+kubectl describe agentjob test-deployment -n default-tenant
+kubectl logs -n default-tenant test-deployment-test-agent
+```
+
+Delete the job when you're done. This also deletes its Pod:
+
+```bash
+kubectl delete agentjob test-deployment -n default-tenant
 ```
 
 ### Expected Success Indicators
 
 - [ ] All Muto pods are in Running state
 - [ ] CRDs are registered (`kubectl get crd | grep muto.io`)
-- [ ] Tenant created successfully
-- [ ] Test job transitions through states: Pending -> Scheduled -> Running -> Completed
+- [ ] Tenant is ready
+- [ ] Test job goes through the phases `Pending`, `Running` and `Succeeded`
 - [ ] Health check returns 200 OK
 
 ## Upgrade Muto
@@ -217,12 +233,14 @@ kubectl get agentjobs -A -o json \
   | jq -r '.items[] | select((.spec.agents // []) | length == 0) | "\(.metadata.namespace) \(.metadata.name)"'
 ```
 
-To upgrade to a new version:
+To upgrade, update your clone and set the image tag to the version you want. With the default tag `latest` the Deployment doesn't change, so its Pods keep running the old image. Pass your `values.yaml` again if you installed with one:
 
 ```bash
-helm upgrade muto-operator oci://ghcr.io/muto-io/charts/muto \
+git pull
+helm upgrade muto-operator ./deploy/helm/muto \
   --namespace muto-system \
-  --version 0.2.0
+  -f values.yaml \
+  --set image.tag=sha-<short commit>
 ```
 
 Wait for rollout to complete:
@@ -241,14 +259,17 @@ To remove Muto and keep your objects:
 helm uninstall muto-operator --namespace muto-system
 ```
 
-To remove everything, delete your objects first, while the operator is still running to clean up after them:
+To remove everything, delete your objects first, while the operator is still running to clean up after them. Deleted Tenants stay in `Terminating` until you [remove their finalizer](../../api-reference/crd-types.md#deletion), which the third command does for all of them:
 
 ```bash
 kubectl delete agentjobs,agentfleets --all --all-namespaces
-kubectl delete tenants --all
+kubectl delete tenants --all --wait=false
+kubectl get tenants -o name | xargs -I{} kubectl patch {} --type merge -p '{"metadata":{"finalizers":null}}'
 helm uninstall muto-operator --namespace muto-system
 kubectl delete crd agentjobs.muto.io agentfleets.muto.io tenants.muto.io
 ```
+
+The tenants' namespaces stay. Delete the ones you no longer need, for example `kubectl delete namespace default-tenant`.
 
 ## Troubleshooting
 
@@ -266,31 +287,37 @@ kubectl describe pod -n muto-system -l app.kubernetes.io/name=muto
 
 ### CRDs not registered
 
-Verify cluster has permission:
+Check whether the cluster knows them:
 ```bash
 kubectl api-resources | grep muto
 ```
 
-If missing, reinstall Helm chart or manually apply CRDs:
+If they're missing, check whether the release installs them:
 ```bash
-helm get values muto -n muto-system | grep installCRDs
+helm get values muto-operator -n muto-system --all | grep installCRDs
 ```
 
-### Jobs stuck in Pending
-
-Check tenant exists:
+With `installCRDs: false` you manage the CRDs yourself. Apply them from the clone:
 ```bash
-kubectl get tenants
+kubectl apply -f deploy/crds/
 ```
 
-Check node resources:
+### Jobs that don't start
+
+A job without a phase has a `tenantRef` that doesn't exist, or isn't in that Tenant's `spec.namespace`:
 ```bash
-kubectl describe nodes
+kubectl get tenants -o custom-columns=NAME:.metadata.name,NAMESPACE:.spec.namespace,READY:.status.ready
+kubectl get agentjobs -A
 ```
 
-Check operator logs for scheduling errors:
+A job that stays `Pending` has an agent that can't be created. The operator log says why:
 ```bash
-kubectl logs -n muto-system deployment/muto-operator | grep -i "pending\|schedule"
+kubectl logs -n muto-system deployment/muto-operator | grep <job name>
+```
+
+A job that stays `Running` may have a Pod that can't start, for example because its image can't be pulled or no node has room:
+```bash
+kubectl describe pods -n <tenant namespace> -l muto.io/job=<job name>
 ```
 
 ## Next Steps
@@ -298,6 +325,6 @@ kubectl logs -n muto-system deployment/muto-operator | grep -i "pending\|schedul
 - **[Helm Chart Reference](./helm-chart.md)** - Customize values and options
 - **[Kubernetes Configuration](./configuration.md)** - Advanced K8s-specific settings
 - **[Production Checklist](../production-checklist.md)** - Pre-launch verification
-- **[Configuration Guide](../../configuration/)** - Environment variables and tuning
+- **[Environment Variables](../../configuration/environment-variables.md)** - Every variable the operator reads
 
 ---

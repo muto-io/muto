@@ -12,538 +12,102 @@ Integration tests sit between unit tests and E2E tests:
 | **Speed** | Fast (ms) | Medium (s) | Slow (min) |
 | **Setup** | Minimal | Requires platform | Full cluster |
 | **Value** | Catch logic errors | Catch integration issues | Catch workflow issues |
-| **Coverage** | 90% | 70% | 50% |
 
-Integration tests verify:
-- Components communicate correctly
-- State flows between systems
-- Platform APIs behave as expected
-- Error handling works end-to-end
+In this repository the integration and E2E tests are the same suites, in `test/integration/`.
 
 ## Structure
 
-Integration tests live in `test/integration/`:
-
 ```
-test/
-├── integration/
-│   ├── common/
-│   │   ├── helpers.go          # Shared utilities
-│   │   ├── fixtures.go         # Test data
-│   │   └── environment.go       # Test environment setup
-│   ├── k8s/
-│   │   ├── suite_test.go       # Ginkgo suite setup
-│   │   ├── agent_job_test.go   # Job lifecycle tests
-│   │   ├── messaging_test.go   # Message bus tests
-│   │   ├── tenant_test.go      # Multi-tenancy tests
-│   │   ├── scaling_test.go     # Scaling tests
-│   │   └── failure_test.go     # Failure handling
-│   ├── cf/
-│   │   ├── suite_test.go
-│   │   ├── agent_job_test.go
-│   │   ├── messaging_test.go
-│   │   ├── tenant_test.go
-│   │   └── failure_test.go
-│   └── README.md               # Integration test guide
+test/integration/
+├── k8s/                # Kubernetes suite (build tag: integration)
+│   ├── suite_test.go   # Cluster, CRDs and reconcilers
+│   ├── helpers_test.go
+│   └── *_test.go
+├── cf/                 # CloudFoundry suite
+│   ├── suite_test.go
+│   ├── mockserver_test.go
+│   └── *_test.go
+├── helpers.go
+└── README.md           # What each file covers, and how to add tests
 ```
 
 ## Test Environment Setup
 
-### Test Environment Class
+### Kubernetes
 
-All integration tests use a shared test environment:
+The suite sets up one cluster for the whole run, in `suite_test.go`:
 
-```go
-// test/integration/common/environment.go
-package common
+- It starts a k3s cluster with testcontainers, or uses your kubeconfig if `MUTO_USE_EXISTING_CLUSTER=true`
+- It installs the CRDs from `deploy/crds/`
+- It runs the three reconcilers inside the test process; no operator is deployed
 
-import (
-    "context"
-    "github.com/muto-io/muto/test/integration/k8s"
-)
+If it cannot reach or start a cluster, it **skips** every spec and still passes. Check the skip count in the output.
 
-type TestEnvironment struct {
-    Name      string
-    Namespace string
-    Cluster   *k8s.TestCluster
-    // ... other fields
-}
+### CloudFoundry
 
-func NewTestEnvironment(name string) *TestEnvironment {
-    return &TestEnvironment{
-        Name:      name,
-        Namespace: fmt.Sprintf("muto-test-%s", name),
-    }
-}
+The suite starts an in-process mock server, unless `CF_E2E_API_URL` points at a real Cloud Foundry. See the [integration test README](https://github.com/muto-io/muto/blob/main/test/integration/README.md#cloudfoundry-tests-local).
 
-func (te *TestEnvironment) Setup(ctx context.Context) error {
-    // Create cluster
-    // Apply CRDs
-    // Start operator
-    // Wait for ready
-    return nil
-}
+## Writing a Kubernetes Integration Test
 
-func (te *TestEnvironment) Teardown(ctx context.Context) error {
-    // Delete namespace
-    // Clean up resources
-    return nil
-}
-```
-
-### Setup and Teardown
+Add a file to `test/integration/k8s/`. `k8sClient`, `uniqueName` and `createForSpec` (which deletes the object after the spec) come from the suite:
 
 ```go
-var _ = Describe("AgentJob", Label("integration"), func() {
-    var ctx context.Context
-    var env *TestEnvironment
+//go:build integration
 
-    BeforeEach(func() {
-        ctx = context.Background()
-        env = NewTestEnvironment("test")
-        
-        err := env.Setup(ctx)
-        Expect(err).NotTo(HaveOccurred())
-    })
-
-    AfterEach(func() {
-        err := env.Teardown(ctx)
-        Expect(err).NotTo(HaveOccurred())
-    })
-
-    It("creates a job", func() {
-        // Test body
-    })
-})
-```
-
-**Key points:**
-- Each test gets isolated namespace
-- Resources cleaned up after test
-- Operator runs in test cluster
-- Message bus ready before tests start
-
-## Kubernetes Integration Tests
-
-### Agent Job Lifecycle
-
-Test complete job lifecycle from creation to completion:
-
-```go
-// test/integration/k8s/agent_job_test.go
 package k8s_test
 
 import (
-    "context"
-    "time"
-    . "github.com/onsi/ginkgo/v2"
-    . "github.com/onsi/gomega"
-    "github.com/muto-io/muto/test/integration"
+	"context"
+	"time"
+
+	v1alpha1 "github.com/muto-io/muto/platform/k8s/types/v1alpha1"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-var _ = Describe("AgentJob Lifecycle", Label("integration", "k8s"), func() {
-    var env *TestEnvironment
+var _ = Describe("My feature", func() {
+	It("runs an agent job", func() {
+		ctx := context.Background()
+		nsName := uniqueName("my-feature")
+		createForSpec(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}})
 
-    BeforeEach(func() {
-        env = integration.NewK8sEnvironment("lifecycle")
-        Expect(env.Setup(context.Background())).To(Succeed())
-    })
+		tenant := &v1alpha1.Tenant{
+			ObjectMeta: metav1.ObjectMeta{Name: uniqueName("my-tenant")},
+			Spec: v1alpha1.TenantSpec{
+				Namespace:     nsName,
+				IsolationTier: "shared",
+				MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
+			},
+		}
+		createForSpec(ctx, tenant)
 
-    AfterEach(func() {
-        Expect(env.Teardown(context.Background())).To(Succeed())
-    })
+		job := &v1alpha1.AgentJob{
+			ObjectMeta: metav1.ObjectMeta{Name: "my-job", Namespace: nsName},
+			Spec: v1alpha1.AgentJobSpec{
+				TenantRef: tenant.Name,
+				Trigger:   v1alpha1.TriggerSpec{Type: "manual"},
+				Agents:    []v1alpha1.AgentRoleSpec{{Role: "worker", Image: "busybox:latest", MaxReplicas: 1}},
+			},
+		}
+		createForSpec(ctx, job)
 
-    It("runs a simple agent job to completion", func(ctx SpecContext) {
-        ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-        defer cancel()
-
-        // Create job
-        job := &agentv1.AgentJob{
-            ObjectMeta: metav1.ObjectMeta{
-                Name: "simple-job",
-            },
-            Spec: agentv1.AgentJobSpec{
-                Agents: []agentv1.AgentSpec{
-                    {
-                        Name:    "worker",
-                        Image:   "alpine:latest",
-                        Command: []string{"echo"},
-                        Args:    []string{"hello world"},
-                    },
-                },
-            },
-        }
-
-        // Submit job
-        err := env.CreateAgentJob(ctx, job)
-        Expect(err).NotTo(HaveOccurred())
-
-        // Wait for completion
-        completedJob, err := env.WaitForJobCompletion(ctx, "simple-job", 30*time.Second)
-        Expect(err).NotTo(HaveOccurred())
-        Expect(completedJob.Status.Phase).To(Equal(agentv1.JobSucceeded))
-
-        // Verify logs
-        logs, err := env.GetAgentLogs(ctx, "simple-job", "worker")
-        Expect(err).NotTo(HaveOccurred())
-        Expect(logs).To(ContainSubstring("hello world"))
-    })
-
-    It("handles job timeout correctly", func(ctx SpecContext) {
-        ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-        defer cancel()
-
-        job := &agentv1.AgentJob{
-            ObjectMeta: metav1.ObjectMeta{
-                Name: "timeout-job",
-            },
-            Spec: agentv1.AgentJobSpec{
-                Timeout: "5s", // Very short timeout
-                Agents: []agentv1.AgentSpec{
-                    {
-                        Name:    "sleeper",
-                        Image:   "alpine:latest",
-                        Command: []string{"sleep"},
-                        Args:    []string{"100"}, // Sleeps 100 seconds
-                    },
-                },
-            },
-        }
-
-        err := env.CreateAgentJob(ctx, job)
-        Expect(err).NotTo(HaveOccurred())
-
-        completedJob, err := env.WaitForJobCompletion(ctx, "timeout-job", 30*time.Second)
-        Expect(err).NotTo(HaveOccurred())
-        Expect(completedJob.Status.Phase).To(Equal(agentv1.JobFailed))
-        Expect(completedJob.Status.Message).To(ContainSubstring("timeout"))
-    })
-
-    It("retries failed agents", func(ctx SpecContext) {
-        ctx, cancel := context.WithTimeout(ctx, 1*time.Minute)
-        defer cancel()
-
-        job := &agentv1.AgentJob{
-            ObjectMeta: metav1.ObjectMeta{
-                Name: "retry-job",
-            },
-            Spec: agentv1.AgentJobSpec{
-                Agents: []agentv1.AgentSpec{
-                    {
-                        Name:       "flaky",
-                        Image:      "alpine:latest",
-                        Command:    []string{"/bin/sh"},
-                        Args:       []string{"-c", "exit 1"}, // Always fails
-                        RetryCount: 3,                         // Retry 3 times
-                    },
-                },
-            },
-        }
-
-        err := env.CreateAgentJob(ctx, job)
-        Expect(err).NotTo(HaveOccurred())
-
-        completedJob, err := env.WaitForJobCompletion(ctx, "retry-job", 1*time.Minute)
-        Expect(err).NotTo(HaveOccurred())
-        Expect(completedJob.Status.Phase).To(Equal(agentv1.JobFailed))
-        Expect(completedJob.Status.RetryCount).To(Equal(3))
-    })
+		Eventually(func(g Gomega) {
+			updated := &v1alpha1.AgentJob{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(job), updated)).To(Succeed())
+			g.Expect(updated.Status.Phase).To(Equal("Running"))
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+	})
 })
 ```
 
-### Message Bus Communication
+An `AgentJob` must be created in its Tenant's `spec.namespace`.
 
-Test inter-agent communication:
+## Writing a CloudFoundry Integration Test
 
-```go
-var _ = Describe("Agent Message Communication", Label("integration", "k8s"), func() {
-    var env *TestEnvironment
-
-    BeforeEach(func() {
-        env = integration.NewK8sEnvironment("messaging")
-        Expect(env.Setup(context.Background())).To(Succeed())
-    })
-
-    AfterEach(func() {
-        Expect(env.Teardown(context.Background())).To(Succeed())
-    })
-
-    It("delivers messages between agents", func(ctx SpecContext) {
-        ctx, cancel := context.WithTimeout(ctx, 1*time.Minute)
-        defer cancel()
-
-        job := &agentv1.AgentJob{
-            ObjectMeta: metav1.ObjectMeta{
-                Name: "messaging-job",
-            },
-            Spec: agentv1.AgentJobSpec{
-                Agents: []agentv1.AgentSpec{
-                    {
-                        Name:  "publisher",
-                        Image: "myorg/publisher:v1", // Publishes message
-                    },
-                    {
-                        Name:  "subscriber",
-                        Image: "myorg/subscriber:v1", // Subscribes and processes
-                    },
-                },
-            },
-        }
-
-        err := env.CreateAgentJob(ctx, job)
-        Expect(err).NotTo(HaveOccurred())
-
-        completedJob, err := env.WaitForJobCompletion(ctx, "messaging-job", 1*time.Minute)
-        Expect(err).NotTo(HaveOccurred())
-        Expect(completedJob.Status.Phase).To(Equal(agentv1.JobSucceeded))
-
-        // Verify both agents ran
-        Expect(completedJob.Status.CompletedAgents).To(Equal(2))
-    })
-})
-```
-
-### Multi-Tenancy Isolation
-
-Test tenant isolation:
-
-```go
-var _ = Describe("Tenant Isolation", Label("integration", "k8s"), func() {
-    var env *TestEnvironment
-
-    BeforeEach(func() {
-        env = integration.NewK8sEnvironment("tenants")
-        Expect(env.Setup(context.Background())).To(Succeed())
-    })
-
-    AfterEach(func() {
-        Expect(env.Teardown(context.Background())).To(Succeed())
-    })
-
-    It("isolates jobs by tenant", func(ctx SpecContext) {
-        ctx, cancel := context.WithTimeout(ctx, 1*time.Minute)
-        defer cancel()
-
-        // Create jobs in different tenants
-        jobA := integration.NewTestAgentJob("job-a", "tenant-a")
-        jobB := integration.NewTestAgentJob("job-b", "tenant-b")
-
-        err := env.CreateAgentJob(ctx, jobA)
-        Expect(err).NotTo(HaveOccurred())
-        err = env.CreateAgentJob(ctx, jobB)
-        Expect(err).NotTo(HaveOccurred())
-
-        // Tenant A cannot see tenant B's job
-        jobsA, err := env.ListJobsForTenant(ctx, "tenant-a")
-        Expect(err).NotTo(HaveOccurred())
-        Expect(jobsA).To(HaveLen(1))
-        Expect(jobsA[0].Name).To(Equal("job-a"))
-
-        // Tenant B cannot see tenant A's job
-        jobsB, err := env.ListJobsForTenant(ctx, "tenant-b")
-        Expect(err).NotTo(HaveOccurred())
-        Expect(jobsB).To(HaveLen(1))
-        Expect(jobsB[0].Name).To(Equal("job-b"))
-    })
-
-    It("enforces resource quotas per tenant", func(ctx SpecContext) {
-        ctx, cancel := context.WithTimeout(ctx, 1*time.Minute)
-        defer cancel()
-
-        // Set resource quota
-        err := env.SetTenantQuota(ctx, "tenant-limited", agentv1.ResourceQuota{
-            MaxPods:    1,
-            MaxCPU:     "1",
-            MaxMemory:  "1Gi",
-        })
-        Expect(err).NotTo(HaveOccurred())
-
-        // Try to create 2 jobs (should fail on second)
-        job1 := integration.NewTestAgentJob("job-1", "tenant-limited")
-        err = env.CreateAgentJob(ctx, job1)
-        Expect(err).NotTo(HaveOccurred())
-
-        job2 := integration.NewTestAgentJob("job-2", "tenant-limited")
-        err = env.CreateAgentJob(ctx, job2)
-        Expect(err).To(HaveOccurred())
-        Expect(err.Error()).To(ContainSubstring("quota"))
-    })
-})
-```
-
-## CloudFoundry Integration Tests
-
-### Job Execution on CloudFoundry
-
-Test CF task execution:
-
-```go
-// test/integration/cf/agent_job_test.go
-package cf_test
-
-import (
-    "context"
-    "time"
-    . "github.com/onsi/ginkgo/v2"
-    . "github.com/onsi/gomega"
-    "github.com/muto-io/muto/test/integration"
-)
-
-var _ = Describe("AgentJob Execution on CF", Label("integration", "cf"), func() {
-    var env *TestEnvironment
-
-    BeforeEach(func() {
-        env = integration.NewCFEnvironment("cf-test")
-        Expect(env.Setup(context.Background())).To(Succeed())
-    })
-
-    AfterEach(func() {
-        Expect(env.Teardown(context.Background())).To(Succeed())
-    })
-
-    It("runs agent as CF Task", func(ctx SpecContext) {
-        ctx, cancel := context.WithTimeout(ctx, 1*time.Minute)
-        defer cancel()
-
-        job := integration.NewTestAgentJob("cf-job", "default")
-        
-        err := env.CreateAgentJob(ctx, job)
-        Expect(err).NotTo(HaveOccurred())
-
-        completedJob, err := env.WaitForJobCompletion(ctx, "cf-job", 1*time.Minute)
-        Expect(err).NotTo(HaveOccurred())
-        Expect(completedJob.Status.Phase).To(Equal(agentv1.JobSucceeded))
-    })
-
-    It("binds services for configuration", func(ctx SpecContext) {
-        ctx, cancel := context.WithTimeout(ctx, 1*time.Minute)
-        defer cancel()
-
-        // Setup service bindings
-        err := env.CreateServiceBinding(ctx, "nats-service", "nats")
-        Expect(err).NotTo(HaveOccurred())
-
-        job := integration.NewTestAgentJob("cf-job-services", "default")
-        err = env.CreateAgentJob(ctx, job)
-        Expect(err).NotTo(HaveOccurred())
-
-        completedJob, err := env.WaitForJobCompletion(ctx, "cf-job-services", 1*time.Minute)
-        Expect(err).NotTo(HaveOccurred())
-
-        // Verify VCAP_SERVICES was injected
-        logs, err := env.GetAgentLogs(ctx, "cf-job-services", "worker")
-        Expect(err).NotTo(HaveOccurred())
-        Expect(logs).To(ContainSubstring("VCAP_SERVICES"))
-    })
-})
-```
-
-## Test Helpers and Fixtures
-
-### Common Helpers
-
-```go
-// test/integration/common/helpers.go
-package common
-
-import (
-    "context"
-    metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-    "github.com/muto-io/muto/api/v1"
-)
-
-// Create test job
-func NewTestAgentJob(name, tenant string) *v1.AgentJob {
-    return &v1.AgentJob{
-        ObjectMeta: metav1.ObjectMeta{
-            Name:      name,
-            Namespace: "default",
-        },
-        Spec: v1.AgentJobSpec{
-            Tenant: tenant,
-            Agents: []v1.AgentSpec{
-                {
-                    Name:    "worker",
-                    Image:   "alpine:latest",
-                    Command: []string{"echo"},
-                    Args:    []string{"test"},
-                },
-            },
-        },
-    }
-}
-
-// Create job with custom spec
-func NewTestAgentJobWithSpec(name, tenant string, spec v1.AgentJobSpec) *v1.AgentJob {
-    job := NewTestAgentJob(name, tenant)
-    job.Spec = spec
-    return job
-}
-
-// Wait for job completion with timeout
-func (env *TestEnvironment) WaitForJobCompletion(
-    ctx context.Context,
-    jobName string,
-    timeout time.Duration,
-) (*v1.AgentJob, error) {
-    deadline := time.Now().Add(timeout)
-    for time.Now().Before(deadline) {
-        job, err := env.GetAgentJob(ctx, jobName)
-        if err != nil {
-            return nil, err
-        }
-        if job.Status.Phase != v1.JobPending && job.Status.Phase != v1.JobRunning {
-            return job, nil
-        }
-        time.Sleep(500 * time.Millisecond)
-    }
-    return nil, fmt.Errorf("job did not complete within %v", timeout)
-}
-```
-
-### Test Fixtures
-
-```go
-// test/integration/common/fixtures.go
-package common
-
-var TestJobSpecs = map[string]AgentJobSpec{
-    "simple": {
-        Agents: []AgentSpec{
-            {
-                Name:    "worker",
-                Image:   "alpine:latest",
-                Command: []string{"echo"},
-                Args:    []string{"hello"},
-            },
-        },
-    },
-    "multi-agent": {
-        Agents: []AgentSpec{
-            {
-                Name:    "producer",
-                Image:   "myorg/producer:v1",
-                Command: []string{"/app/producer"},
-            },
-            {
-                Name:    "consumer",
-                Image:   "myorg/consumer:v1",
-                Command: []string{"/app/consumer"},
-            },
-        },
-    },
-    "long-running": {
-        Timeout: "5m",
-        Agents: []AgentSpec{
-            {
-                Name:    "processor",
-                Image:   "myorg/processor:v1",
-                Command: []string{"/app/process"},
-            },
-        },
-    },
-}
-```
+See the template in the [integration test README](https://github.com/muto-io/muto/blob/main/test/integration/README.md#adding-a-cloudfoundry-e2e-test).
 
 ## Running Integration Tests
 
@@ -562,95 +126,45 @@ make test-integration
 
 ### Run Specific Tests
 
-```bash
-# Single test
-go test ./test/integration/k8s/... -run TestAgentJobLifecycle -v
+The `-ginkgo.focus` flag selects specs by their description:
 
-# Specific label
-go test ./test/integration/k8s/... -run "(integration && k8s)" -v
+```bash
+# Specs matching a description
+go test -tags integration ./test/integration/k8s -v -ginkgo.focus="AgentJob"
 
 # With custom timeout
-go test ./test/integration/... -timeout 30m -v
+go test -tags integration ./test/integration/... -timeout 30m -v
 ```
 
 ### Debug Mode
 
 ```bash
 # Verbose output
-go test ./test/integration/k8s/... -v -ginkgo.v
+go test -tags integration ./test/integration/k8s -v -ginkgo.v
 
-# Show all logs
-go test ./test/integration/k8s/... -v -ginkgo.show-node-events=all
+# Show all node events
+go test -tags integration ./test/integration/k8s -v -ginkgo.show-node-events
 
 # Stop on first failure
-go test ./test/integration/k8s/... -ginkgo.fail-fast
+go test -tags integration ./test/integration/k8s -v -ginkgo.fail-fast
 ```
 
 ## Best Practices
 
 ### Test Isolation
 
-Each test must be independent:
-
-```go
-// ✅ Good: Isolated setup and cleanup
-BeforeEach(func() {
-    env = NewTestEnvironment("test-" + uniqueID())
-    Expect(env.Setup(ctx)).To(Succeed())
-})
-
-AfterEach(func() {
-    Expect(env.Teardown(ctx)).To(Succeed())
-})
-
-// ❌ Bad: Shared state
-var sharedEnv *TestEnvironment
-var _ = BeforeSuite(func() {
-    sharedEnv = NewTestEnvironment("shared")
-    // Tests interfere with each other
-})
-```
+Each spec must be independent. Give cluster-scoped objects and namespaces unique names with `uniqueName`, and create them with `createForSpec` so they are removed afterwards. Specs run in parallel under `make test-integration-k8s`.
 
 ### Timeouts
 
-Always set reasonable timeouts:
-
-```go
-// ✅ Good: Context with timeout
-ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-defer cancel()
-
-// ❌ Bad: No timeout
-ctx := context.Background()
-env.WaitForCompletion(ctx, jobName) // Can hang forever
-```
+Wait with `Eventually(...).WithTimeout(...)`, never with `time.Sleep`.
 
 ### Assertions
 
-Use meaningful assertions:
+Add a failure message where the assertion alone does not explain itself:
 
 ```go
-// ✅ Good: Clear failure message
-Expect(completedJob.Status.Phase).To(Equal(JobSucceeded), "job should complete successfully")
-
-// ❌ Bad: No context
-Expect(completedJob.Status.Phase).To(Equal(JobSucceeded))
-```
-
-### Test Data
-
-Use fixtures for reusable test data:
-
-```go
-// ✅ Good: Reusable fixtures
-job := integration.NewTestAgentJobWithSpec("test", "tenant", TestJobSpecs["simple"])
-
-// ❌ Bad: Inline test data
-job := &AgentJob{
-    Spec: AgentJobSpec{
-        Agents: []AgentSpec{{Image: "alpine", ...}},
-    },
-}
+Expect(updated.Status.Phase).To(Equal("Succeeded"), "job should complete successfully")
 ```
 
 ## Troubleshooting
@@ -659,48 +173,41 @@ job := &AgentJob{
 
 ```bash
 # Increase timeout
-go test ./test/integration/... -timeout 40m
-
-# Check if operator is running
-kubectl logs -n muto-system deployment/muto-operator
-
-# Check cluster resources
-kubectl top nodes
+go test -tags integration ./test/integration/... -timeout 40m
 ```
+
+The reconcilers log nowhere by default: the suite discards controller-runtime logs. Inspect the resources instead, for example with `kubectl get agentjobs,pods -A` against the cluster in use.
 
 ### Platform Not Available
 
 ```bash
 # For Kubernetes
-kind cluster-info
-docker ps | grep kind
+docker ps
+kind get clusters   # if you use MUTO_USE_EXISTING_CLUSTER=true
 
-# For CloudFoundry
-cf target
-cf api
+# For a real CloudFoundry
+echo $CF_E2E_API_URL
 ```
 
 ### Flaky Tests
 
 1. Add explicit waits for resource readiness
 2. Increase timeout allowance
-3. Check for race conditions: `go test -race ./...`
+3. Check for race conditions: `go test -race -tags integration ./test/integration/...`
 
 ### Memory Issues
 
-```bash
-# Increase Docker memory
-docker run --memory 4g ...
+Give Docker more memory, or run the suite without parallelism:
 
-# Run tests sequentially
-go test ./test/integration/k8s/... -p 1
+```bash
+go test -tags integration ./test/integration/k8s -v
 ```
 
 ---
 
 ## Related Documentation
 
-- [:octicons-book-24: **Testing Strategy**](./testing-strategy.md) - Overall testing approach
+- [:octicons-book-24: **Testing Strategy**](../development/testing-strategy.md) - Overall testing approach
 - [:octicons-book-24: **Code Style Guide**](../development/style.md) - Code quality standards
 - [:octicons-book-24: **Contributing Guide**](../development/contributing.md) - Contribution workflow
 - [:octicons-book-24: **Development Setup**](../development/setup.md) - Environment setup

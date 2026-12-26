@@ -1,44 +1,83 @@
 # Message Bus Setup and Configuration
 
-What the NATS/Kafka message bus code actually does today, and what it doesn't.
+Muto doesn't run a message bus or connect to one. If your agents need to exchange messages, you run a broker and your agents connect to it. Muto's part is to pass them a topic name.
 
 ## Overview
 
-`core/messaging` defines one interface, `MessageBus` (`Publish`/`Subscribe`/`Close`), and two backends implement it: `core/messaging/nats` (via `nats.go`, using JetStream) and `core/messaging/kafka` (via `sarama`). Both exist as real, tested Go packages. Neither is wired into `muto-operator` or `muto-mcp` today - `messaging.NewBus` has no production call site anywhere in the repo, only in `core/messaging`'s own package tests. The one caller that takes a `MessageBus` as a dependency, `platform/k8s.NewEventWatcher`, is likewise only ever called from its own test.
+On Kubernetes, the operator sets `MUTO_TENANT`, `MUTO_ROLE`, `MUTO_JOB_ID` and `MUTO_MESSAGEBUS_TOPIC` in each agent's container. On Cloud Foundry, apps that Muto pushes get only `MUTO_TENANT` and `MUTO_ROLE`, and so do agents started through the [MCP server](../api-reference/mcp-tools.md). See [What Agents Receive](../api-reference/message-api.md#what-agents-receive).
 
-In practice, Muto's actual job today is narrower than "runs a message bus": for each agent it spawns, the operator injects `MUTO_TENANT`, `MUTO_ROLE`, `MUTO_JOB_ID`, and `MUTO_MESSAGEBUS_TOPIC` as environment variables into that agent's container (see `K8sAdapter.SpawnAgent` in `platform/k8s/adapter.go`). This is Kubernetes only: with `MUTO_PLATFORM=cf` the runner app gets just `MUTO_TENANT` and `MUTO_ROLE`, so tasks receive no job ID, topic or A2A variables. What the agent does with those - including whether and how it connects to NATS or Kafka - is up to the agent's own code. There is no environment variable for the bus type, broker addresses or credentials; none of this is configured via env vars anywhere in the code.
+There is no Muto setting for the type, address or credentials of a broker. Your agents need these from elsewhere, for example from their image: an `AgentJob` can't set environment variables or mount Secrets.
 
-If you want to use `core/messaging`'s NATS/Kafka backends yourself (e.g. inside an agent, or in a future operator wiring), you select and configure a backend from Go code, not the environment:
+## Running NATS or Kafka
 
-```go
-import "github.com/muto-io/muto/core/messaging"
-import _ "github.com/muto-io/muto/core/messaging/nats" // registers "nats"
+Install the broker as you would without Muto, for example with its official Helm chart. Nothing in Muto has to be told about it. For NATS with JetStream:
 
-bus, err := messaging.NewBus(messaging.BusTypeNATS, &messaging.Config{
-    URLs:     []string{"nats://nats.muto-system:4222"},
-    Username: "user",     // optional
-    Password: "password", // optional
-})
+```bash
+helm repo add nats https://nats-io.github.io/k8s/helm/charts/
+helm install nats nats/nats --namespace messaging --create-namespace \
+  --set config.jetstream.enabled=true
 ```
 
-`messaging.Config` has exactly three fields: `URLs []string`, `Username string`, `Password string`. That's the entire configuration surface of both backends - there is no TLS, SASL mechanism choice, connection pooling, reconnect tuning, compression, or partition/replication configuration anywhere in `core/messaging`, `core/messaging/nats`, or `core/messaging/kafka`. Specifically:
-
-- **NATS**: `New` makes one `nats.go` connection with no reconnect/TLS options set beyond the library's own defaults, publishes/subscribes through JetStream. `Username`/`Password` map to basic `nats.UserInfo` auth; there's no JWT/NKey/TLS cert support.
-- **Kafka**: `New` makes one `sarama` producer and one `sarama` consumer per bus. Setting `Username` turns on SASL, but only ever with sarama's default `PLAIN` mechanism - there's no SCRAM support, and no TLS config at all. `Subscribe` calls `ConsumePartition(topic, 0, ...)` directly - it always reads partition 0 and never joins a sarama consumer group, so despite the comparison tables in earlier drafts of this doc, there's no real consumer-group behavior on either backend yet.
+Agents in any namespace then reach it at `nats://nats.messaging:4222`. This installation has no authentication: before several tenants share it, set up an account for each. Subject permissions alone don't isolate them; see [Message Bus Topic Isolation](./multi-tenant-setup.md#message-bus-topic-isolation).
 
 ## Topic Naming
 
-`core/tenant.TopicPrefix(tenantID)` returns `tenant.<tenantID>.`, and `mcp/tools` uses it to build every scheduled job's topic as `tenant.<tenantID>.<jobID>`. `core/tenant.ValidateTopic` checks a topic string against that prefix (exercised by `test/integration/k8s/isolation_test.go`), but it's a plain library function - nothing in the NATS/Kafka backends calls it, so it's a naming convention Muto applies when building topic strings, not something enforced at the bus level. See [Multi-Tenant Setup](./multi-tenant-setup.md#message-bus-topic-isolation).
+Name topics `tenant.<tenant>.<name>` in `spec.messageBus.topic` of the `AgentJob`. This is a convention: the operator passes the name on unchanged, adds no prefix and doesn't check it. See [Topic Names](../api-reference/message-api.md#topic-names).
 
-## Selecting a Backend Per Tenant
+`core/tenant` has two Go functions for the convention: `TopicPrefix(tenantID)` returns `tenant.<tenantID>.`, and `ValidateTopic(tenantID, topic)` returns an error if a topic lacks that prefix. Nothing calls `ValidateTopic` for you.
 
-The `Tenant` CRD's `spec.messageBus.type` field accepts `nats`, `kafka`, or `a2a` (see [Multi-Tenant Setup](./multi-tenant-setup.md)). Today this value isn't read back out anywhere to actually construct a NATS or Kafka bus - only the `a2a` case does anything (provisioning a per-tenant A2A gateway). Setting `type: nats` or `type: kafka` on a `Tenant` is accepted by the schema but has no other effect yet.
+## `messageBus.type` of a Tenant
 
-## Running NATS or Kafka Yourself
+The field accepts `nats`, `kafka` or `a2a`. `nats` and `kafka` are accepted but not acted on; choose either one. `a2a` gives agent Pods two more variables, and has requirements of its own: see [A2A tenants](../api-reference/crd-types.md#a2a-tenants).
 
-Since Muto doesn't run or manage either broker, you deploy and operate them the normal way - e.g. the official Helm charts, or a Kubernetes `StatefulSet` you manage yourself. There's no Muto-specific setup beyond making sure whatever agent code you run knows how to reach the broker and construct a `messaging.Config` (or its own client) using the `MUTO_MESSAGEBUS_TOPIC`/`MUTO_TENANT`/`MUTO_ROLE` values Muto already injects.
+## Using Muto's Go Packages in an Agent
+
+`core/messaging` has a small `MessageBus` interface (`Publish`, `Subscribe`, `Close`) with a NATS and a Kafka backend. The operator and the MCP server don't use them, but an agent written in Go can:
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+
+	"github.com/muto-io/muto/core/messaging"
+	_ "github.com/muto-io/muto/core/messaging/nats" // registers "nats"
+)
+
+func main() {
+	bus, err := messaging.NewBus(messaging.BusTypeNATS, &messaging.Config{
+		URLs: []string{"nats://nats.messaging:4222"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer bus.Close()
+
+	topic := os.Getenv("MUTO_MESSAGEBUS_TOPIC")
+	if err := bus.Publish(context.Background(), topic, []byte("done")); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+For Kafka, import `core/messaging/kafka`, use `messaging.BusTypeKafka`, and give the brokers as `host:port`.
+
+`messaging.Config` has the fields `URLs`, `Username` and `Password`, and nothing else: no TLS, and no settings for reconnects, partitions or replication. If you need more, use a NATS or Kafka client library directly.
+
+- **NATS**: uses JetStream, but doesn't create a stream. Create one that covers your topic first, otherwise `Publish` and `Subscribe` fail. The chart above installs a Pod with the [NATS CLI](https://github.com/nats-io/natscli) for this:
+
+    ```bash
+    kubectl exec -n messaging deployment/nats-box -- \
+      nats --server nats://nats.messaging:4222 \
+      stream add my-job --subjects tenant.tenant-a.my-job --defaults
+    ```
+
+- **Kafka**: `Subscribe` reads only partition 0, and only messages sent after it started. Use topics with one partition, and make sure the consumer is ready before the producer sends. There are no consumer groups. With `Username` set, it logs in with SASL `PLAIN`.
 
 ## See Also
 
-- [Environment Variables](./environment-variables.md) - the variables Muto actually injects into agent containers
-- [Multi-Tenant Setup](./multi-tenant-setup.md) - how `messageBus.type` is set per tenant and what topic isolation really means
+- [Message API](../api-reference/message-api.md) - topic names and the variables agents receive
+- [Message-Driven Coordination](../usage/multi-agent-patterns.md#pattern-5-message-driven-coordination) - an example with a producer and a consumer
+- [Multi-Tenant Setup](./multi-tenant-setup.md) - what a Tenant sets up and what it doesn't

@@ -9,7 +9,7 @@ Health of the Muto CI/CD pipeline over the last 30 days, refreshed daily by the 
 | Metric | Definition |
 |---|---|
 | Workflow success rate | Successful / (successful + failed + timed out) runs per workflow; cancelled and skipped runs are ignored |
-| Test pass rate | Same calculation per test job (unit, Kubernetes integration, Kubernetes E2E); this is job-level, not individual spec results. The Cloud Foundry jobs are not tracked because their test steps are non-blocking and the jobs always succeed |
+| Test pass rate | Same calculation per test job (unit, and integration and E2E on both platforms); this is job-level, not individual spec results |
 | Dependabot PRs | Pull requests opened in the window, and which of those were merged, per ISO week, plus median time to merge. PRs opened before the window are not counted, even if merged inside it |
 | Time to first review | From PR open to the first submitted review by a human other than the author (bot reviews and bot-authored PRs excluded) |
 | Time to merge | From PR open to merge (bot-authored PRs excluded); median and p90, shown in the Review turnaround table |

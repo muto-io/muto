@@ -1,58 +1,45 @@
 # Kubernetes Platform Architecture
 
-Muto's Kubernetes adapter runs as a controller in the cluster, using Kubernetes CRDs (Custom Resource Definitions) to declare and manage agent workloads. This section describes how Muto integrates with Kubernetes.
+Muto runs as an operator in the cluster, using Kubernetes CRDs (Custom Resource Definitions) to declare and manage agent workloads. This section describes how Muto integrates with Kubernetes.
 
 ## Deployment Model
 
-Muto runs as a set of Kubernetes deployments in the `muto-system` namespace:
+The Helm chart installs the operator as one Deployment. The examples use the release name `muto-operator` and the namespace `muto-system`:
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│           Muto System Namespace                         │
+│           Namespace muto-system                         │
 │                                                         │
-│  ┌──────────────────┐      ┌───────────────────────┐  │
-│  │ muto-controller  │◄─────┤ CRD API Server        │  │
-│  │ (pod)            │      │ (Kubernetes standard) │  │
-│  └────────┬─────────┘      └───────────────────────┘  │
-│           │                                             │
-│           ├─ Scheduler                                  │
-│           ├─ Reconcilers                                │
-│           ├─ Event Watcher                              │
-│           └─ Platform Adapter (Kubernetes)              │
-└─────────────────────────────────────────────────────────┘
-
-             │
-             │ Watches CRDs and Manages
-             │
-             ▼
+│  ┌───────────────────────┐      ┌────────────────────┐  │
+│  │ muto-operator         │◄─────┤ Kubernetes API     │  │
+│  │ (Deployment)          │      │ (stores Muto's     │  │
+│  │ ├─ Reconcilers        │      │  resources)        │  │
+│  │ └─ Platform adapter   │      └────────────────────┘  │
+│  └────────┬──────────────┘                              │
+└───────────┼─────────────────────────────────────────────┘
+            │
+            │ Creates namespaces, creates and deletes Pods
+            ▼
 ┌─────────────────────────────────────────────────────────┐
 │         Tenant Namespaces                               │
 │                                                         │
-│  agents-tenant-a/                 agents-tenant-b/     │
-│  ├─ AgentJobs                      ├─ AgentJobs        │
-│  ├─ AgentFleets                    ├─ AgentFleets      │
-│  ├─ Pods (running agents)          ├─ Pods             │
-│  ├─ Services                       ├─ Services         │
-│  └─ ConfigMaps, Secrets            └─ ConfigMaps       │
+│  agents-tenant-a/                 agents-tenant-b/      │
+│  ├─ AgentJobs                     ├─ AgentJobs          │
+│  ├─ AgentFleets                   ├─ AgentFleets        │
+│  └─ Pods (agents)                 └─ Pods (agents)      │
 └─────────────────────────────────────────────────────────┘
 ```
 
+The chart turns on leader election, so with several replicas one reconciles and the others stand by. The MCP server isn't part of the chart; an MCP client starts it.
+
 ## Custom Resource Definitions (CRDs)
 
-Muto defines three CRDs that represent the job model:
+Muto defines three CRDs, all in `muto.io/v1alpha1`. The [CRD reference](../api-reference/crd-types.md) describes every field.
 
-### Tenant CRD
-```
-muto.io/v1alpha1/Tenant
-```
+### Tenant
 
-Represents a logical isolation boundary:
-- Defines namespace and resource quotas
-- Specifies message bus configuration (shared or dedicated)
-- Configures RBAC and network policies
-- Sets resource limits per tenant
+Names a tenant and the namespace its jobs run in. It is cluster-scoped.
 
-**Example:**
 ```yaml
 apiVersion: muto.io/v1alpha1
 kind: Tenant
@@ -60,64 +47,47 @@ metadata:
   name: acme-corp
 spec:
   namespace: agents-acme-corp
-  isolationTier: dedicated
+  isolationTier: shared
   messageBus:
     type: nats
-  resourceQuota:
-    pods: "100"
-    cpu: "50"
-    memory: "100Gi"
 ```
 
-### AgentJob CRD
-```
-muto.io/v1alpha1/AgentJob
-```
+The operator creates the namespace, and nothing else. `isolationTier` and the types `nats` and `kafka` are accepted but not acted on. A Tenant has no settings for quotas, RBAC or network policies.
 
-Represents a unit of work:
-- Specifies agents to run
-- Defines job triggers (manual, cron, event-based)
-- Sets resource requests/limits
-- Configures retry and timeout policies
+### AgentJob
 
-**Example:**
+Runs one or more agents to completion.
+
 ```yaml
 apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
   name: data-pipeline
+  namespace: agents-acme-corp   # the Tenant's spec.namespace
 spec:
   tenantRef: acme-corp
   trigger:
-    type: cron
-    schedule: "0 2 * * *"  # 2 AM daily
+    type: manual
   agents:
-    - name: extractor
+    - role: extractor
       image: acme/extractor:v1
-      resources:
-        requests:
-          cpu: "500m"
-          memory: "512Mi"
+  ttlAfterCompletion: 3600
 ```
 
-### AgentFleet CRD
-```
-muto.io/v1alpha1/AgentFleet
-```
+A job starts as soon as it is created, once. `trigger.type` also accepts `cron` and `event`, but they are not acted on. There are no fields for resources, retries or timeouts.
 
-Groups related jobs for coordinated operations:
-- Tracks dependencies between jobs
-- Provides fleet-level status
-- Enables bulk operations
+### AgentFleet
+
+Lists jobs by name and counts how many exist, are running, and have finished. It doesn't start, order or cancel jobs, and it recounts only when the fleet itself changes.
 
 ## Controller Architecture
 
-The Muto controller follows Kubernetes control loop patterns:
+The operator follows Kubernetes control loop patterns:
 
 ```
 ┌─────────────────────────────────────┐
 │   Kubernetes API Server             │
-│   (watches CRD objects)             │
+│   (Tenants, AgentJobs, AgentFleets) │
 └──────────────────┬──────────────────┘
                    │
                    │ watch events
@@ -134,141 +104,98 @@ The Muto controller follows Kubernetes control loop patterns:
 │   (drive current → desired state)   │
 └──────────────────┬──────────────────┘
                    │
-                   │ create/update/delete
+                   │ create/delete
                    ▼
 ┌─────────────────────────────────────┐
 │   Kubernetes Resources              │
-│   (Pods, Deployments, Services)     │
+│   (Namespaces, Pods)                │
 └─────────────────────────────────────┘
 ```
 
 **Reconciliation flow:**
-1. Controller watches CRD objects for changes
-2. Changes enqueued to workqueue
-3. Reconciler pops item from queue
-4. Compares desired state (CRD spec) with current state (K8s resources)
-5. Creates/updates/deletes K8s resources to match desired state
-6. Updates CRD status with current state
-7. Requeues if necessary (error or periodic resync)
+1. The operator watches its three kinds of resources for changes
+2. Changes are enqueued to a workqueue per kind
+3. The reconciler takes an item from the queue
+4. It compares the resource with what exists, and creates or deletes what is needed
+5. It updates the resource's status
+6. It requeues the item after an error, or after 5 seconds while a job is running
+
+The operator doesn't watch Pods. It checks the Pods of running jobs at that interval.
 
 ## Job Execution on Kubernetes
 
-When a Tenant and AgentJob are created, the controller:
+When a Tenant is created, the operator creates its namespace, if it doesn't exist.
 
-1. **Creates tenant namespace** with ResourceQuota and NetworkPolicy
-2. **Creates RBAC** (ServiceAccount, Role, RoleBinding)
-3. **Creates message bus** (if dedicated isolation tier)
-4. **For each agent in AgentJob:**
-   - Creates a Deployment or Pod
-   - Sets resource requests/limits
-   - Configures environment variables
-   - Mounts ConfigMaps/Secrets for configuration
-5. **Watches Pod events** and updates AgentJob status
-6. **On completion** cleans up resources (configurable retention)
+When an AgentJob is created in that namespace, the operator:
+
+1. **Checks** that the Tenant exists and has this namespace
+2. **Creates a Pod for each agent**, with one container that runs your image with its own entrypoint, and the [injected variables](../configuration/environment-variables.md#injected-into-agent-containers). Only the image `busybox:latest` gets a command from Muto, which sleeps for 30 seconds
+3. **Checks the Pods** every 5 seconds and records each agent's result
+4. **Sets the phase** to `Succeeded` or `Failed` when all have finished
+5. **Deletes the job and its Pods** after `ttlAfterCompletion` seconds, if that is set
+
+The Pods have no resource requests or limits and mount no ConfigMaps or Secrets. They run as the namespace's `default` ServiceAccount.
 
 ## Scaling Model
 
-Kubernetes-native scaling capabilities:
-
-### Horizontal Pod Autoscaling (HPA)
-The controller can configure HPA for agents:
-```yaml
-agents:
-  - name: worker
-    image: acme/worker:v1
-    replicas: 1
-    maxReplicas: 10
-    cpuThreshold: "80%"
-```
-
-### Resource Quotas
-Each tenant namespace has enforced quotas:
-```yaml
-spec:
-  resourceQuota:
-    pods: "100"
-    cpu: "50"
-    memory: "100Gi"
-```
-
-### Cluster Scaling
-Muto can integrate with cluster autoscaling:
-- Pod requests trigger cluster autoscaling
-- Nodes added/removed based on demand
-- Placement controlled via nodeSelectors and affinities
+- **More agents**: `maxReplicas` is the number of agents started for a role. All are started at once, and nothing scales them while the job runs. Muto creates no `HorizontalPodAutoscaler`
+- **Resources per agent**: Set defaults with a `LimitRange` in the tenant's namespace
+- **Limits per tenant**: Set a `ResourceQuota` in the tenant's namespace. See [Job Sizing and Resource Allocation](../usage/best-practices.md#job-sizing-and-resource-allocation)
+- **Cluster size**: A cluster autoscaler reacts to agent Pods as to any others. It needs Pods with resource requests, so set the `LimitRange` first. Jobs can't set node selectors or affinities
 
 ## Multi-Tenancy on Kubernetes
 
-Tenant isolation is enforced via:
+Muto gives each tenant a namespace, and starts no agents for a job outside the namespace of its Tenant. It does **not** enforce anything else: without further setup, Pods of different tenants can reach each other over the network, and one tenant can use up the cluster's resources.
 
-### Namespace Isolation
-- Each tenant gets a dedicated namespace
-- RBAC prevents cross-tenant access
-- Resource quotas limit tenant resource usage
+You add the rest with standard Kubernetes objects in each tenant's namespace:
 
-### Network Policies
-Restrict traffic between tenants:
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: tenant-isolation
-spec:
-  podSelector:
-    matchLabels:
-      muto.io/tenant: tenant-a
-  policyTypes:
-  - Ingress
-  - Egress
-  ingress:
-  - from:
-    - podSelector:
-        matchLabels:
-          muto.io/tenant: tenant-a
-```
+- **RBAC**, so that a tenant's users can work only in their own namespace
+- **`NetworkPolicy`**, so that other tenants' Pods can't connect
+- **`ResourceQuota` and `LimitRange`**, to limit resource use
 
-### RBAC
-- ServiceAccount per tenant
-- Role limited to tenant's namespace
-- RoleBinding grants minimum necessary permissions
+[Multi-Tenant Setup](../configuration/multi-tenant-setup.md#what-you-still-have-to-set-up-yourself) has examples for each. Agents started through the [MCP server](../api-reference/mcp-tools.md#limitations) don't run in their tenant's namespace, so these objects don't apply to them.
 
 ## Observability
 
 ### Status Tracking
-AgentJob status reflects Kubernetes Pod status:
+
+The AgentJob status has the phase and the result of each agent:
+
 ```yaml
 status:
   phase: Running
-  conditions:
-  - type: Ready
-    status: "True"
-  - type: Available
-    status: "True"
-  activeAgents: 3
+  activeAgents: 2
   startedAt: "2026-09-05T10:30:00Z"
+  agentIDs:
+    - agents-acme-corp/data-pipeline-extractor
+    - agents-acme-corp/data-pipeline-loader
+  agentKeys:
+    - extractor/0
+    - loader/0
+  agentResults:
+    agents-acme-corp/data-pipeline-extractor: Succeeded
 ```
 
+There are no status conditions.
+
 ### Events
-Kubernetes Events track job lifecycle:
-```
-LAST SEEN   TYPE      REASON          MESSAGE
-1m          Normal    Scheduled       AgentJob scheduled on tenant-a
-30s         Normal    Started         Pod created for agent-1
-15s         Normal    Running         Job executing
+
+The operator emits no Kubernetes events for its resources. The agents' Pods have the usual ones, such as `Scheduled`, `Pulled` and `Started`:
+
+```bash
+kubectl describe pods -n agents-acme-corp -l muto.io/job=data-pipeline
 ```
 
 ### Metrics
-The operator exports controller-runtime's built-in Prometheus metrics on `:8080/metrics`, such as `controller_runtime_reconcile_total`, `controller_runtime_reconcile_time_seconds` and `workqueue_depth`, labelled by `controller` (`tenant`, `agentjob`, `agentfleet`), alongside the job- and tenant-level `muto_*` metrics added. See [Monitoring and Observability](../operations/monitoring-observability.md).
+The operator exports controller-runtime's built-in Prometheus metrics on `:8080/metrics`, such as `controller_runtime_reconcile_total`, `controller_runtime_reconcile_time_seconds` and `workqueue_depth`, labelled by `controller` (`tenant`, `agentjob`, `agentfleet`), alongside the job- and tenant-level `muto_*` metrics. See [Monitoring and Observability](../operations/monitoring-observability.md).
 
 ## Advantages of Kubernetes Platform
 
 ✅ **Native integration** with existing Kubernetes infrastructure  
 ✅ **Standard tooling** (kubectl, Helm, kustomize) for operations  
 ✅ **Rich ecosystem** (monitoring, networking, storage solutions)  
-✅ **RBAC** for access control  
-✅ **Resource quotas** for cost control  
-✅ **Automatic scaling** via HPA and cluster autoscaling  
-✅ **High availability** via pod replicas and node distribution  
+✅ **RBAC, quotas and network policies** that you can add to each tenant's namespace  
+✅ **Standby replicas** of the operator, via leader election  
 
 ## Related Documentation
 

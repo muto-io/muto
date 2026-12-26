@@ -1,191 +1,54 @@
 # Reconcilers Reference
 
-Reconcilers are the core components that manage Muto's resource lifecycle and orchestration. This page provides an overview of reconcilers and their role in the system.
+The operator runs three reconcilers, one for each [custom resource](./types.md). Each is a controller-runtime controller that watches only its own kind. They have no settings; see [Reconciler Configuration](../configuration/reconciler-config.md).
 
-## What are Reconcilers?
+## Tenant Reconciler
 
-Reconcilers are control loops that watch for changes to Kubernetes resources and drive the cluster toward the desired state. They handle:
+1. Adds the finalizer `muto.io/tenant-cleanup`.
+2. Creates the namespace in `spec.namespace` if it doesn't exist.
+3. For `messageBus.type: a2a` with `dedicated: true`, creates an A2A gateway. This fails at present; see [A2A tenants](../api-reference/crd-types.md#a2a-tenants).
+4. Sets `status.ready`.
 
-- Resource creation and deletion
-- Status updates and lifecycle management
-- Event-driven job scheduling
-- Multi-platform coordination (Kubernetes, CloudFoundry)
+It creates no message broker, RBAC or network policies. On deletion it removes the A2A gateway and leaves the namespace. That removal currently fails too, so [a deleted Tenant needs its finalizer removed by hand](../api-reference/crd-types.md#deletion).
 
-## Core Reconcilers
+## AgentJob Reconciler
 
-### Tenant Reconciler
-Manages Tenant resource lifecycle and isolation configuration.
+1. Adds the finalizer `muto.io/agentjob-cleanup`.
+2. Checks that the Tenant exists and that the job is in its `spec.namespace`.
+3. Starts all agents through the platform adapter: Pods on Kubernetes, tasks on Cloud Foundry (`MUTO_PLATFORM`).
+4. Checks the agents every 5 seconds until all have finished, then sets the phase to `Succeeded` or `Failed`.
+5. Deletes the job and its agents after `ttlAfterCompletion` seconds, if that is set.
 
-**Responsibilities:**
-- Create and configure tenant namespaces
-- Set up message bus instances
-- Configure RBAC and network policies
-- Handle tenant deletion and cleanup
+It doesn't evaluate `spec.trigger`: `cron` and `event` jobs start right away like `manual` ones. When a job is deleted, the finalizer makes the operator delete its agents first.
 
-**Triggers:**
-- Tenant resource created/updated
-- Underlying namespace/message-bus state changes
+[Phases](../api-reference/crd-types.md#status_1) are described in the CRD reference.
 
-### AgentJob Reconciler
-Manages AgentJob scheduling, execution, and status tracking.
+## AgentFleet Reconciler
 
-**Responsibilities:**
-- Schedule jobs based on trigger configuration
-- Create agent pods/containers
-- Monitor job progress and update status
-- Handle job cancellation and cleanup
+Counts the jobs in `spec.jobRefs` and writes the totals to the status. It runs when the fleet changes, not when a job does, and never changes a job.
 
-**Triggers:**
-- AgentJob resource created/updated
-- Trigger conditions met (cron, event, manual)
-- Agent pod state changes
+## Errors
 
-### AgentFleet Reconciler
-Manages groups of AgentJobs as a coordinated unit.
+A failed reconcile is retried with controller-runtime's default backoff. The error is logged, not written to the resource: there are no status conditions, and the operator emits no events for failures.
 
-**Responsibilities:**
-- Coordinate multiple jobs
-- Track fleet-level status
-- Handle fleet-wide lifecycle operations
-- Manage inter-job communication
-
-**Triggers:**
-- AgentFleet resource created/updated
-- Member job state changes
-
-## Reconciliation Patterns
-
-### Watch-Based Reconciliation
-```
-1. Controller watches for resource changes
-2. Event detected (create/update/delete)
-3. Reconciler triggered for affected resource
-4. Current state compared against desired state
-5. Actions taken to converge toward desired state
-6. Status updated on resource
-```
-
-### Event-Driven Scheduling
-```
-1. AgentJob with trigger.type=event waits for messages
-2. Message received on job topic
-3. Reconciler detects trigger condition
-4. Job scheduled and agents spawned
-5. Job executes and completes
-6. Results sent downstream
-```
-
-### Cron-Based Scheduling
-```
-1. AgentJob with trigger.type=cron configured
-2. Cron expression evaluated by scheduler
-3. At scheduled time, reconciler triggers
-4. Job scheduled and agents spawned
-5. Job executes on schedule
-```
-
-## Multi-Platform Reconciliation
-
-Muto supports orchestration across multiple platforms:
-
-### Kubernetes Reconciler
-- Uses native Kubernetes controller patterns
-- Manages CRDs and custom resources
-- Interacts with Kubernetes API server
-- Primary platform for agent scheduling
-
-### CloudFoundry Reconciler
-- Manages CF application lifecycle
-- Handles service binding and configuration
-- Coordinates with CF API
-- Alternative platform for agent scheduling
-
-## Reconciler Configuration
-
-The reconcilers have no settings of their own. See [Reconciler Configuration](../configuration/reconciler-config.md) for how they behave and [Environment Variables](../configuration/environment-variables.md) for the operator's settings.
-
-## Advanced Reconciliation
-
-### Finalizers
-Reconcilers use Kubernetes finalizers to ensure clean resource deletion:
-
-```yaml
-metadata:
-  finalizers:
-    - muto.io/agentjob-finalizer
-```
-
-Finalizers guarantee:
-- Agent pods are cleaned up before resource deletion
-- Message bus state is properly released
-- Status is correctly recorded
-
-### Ownership and References
-Resource ownership ensures proper garbage collection:
-
-```yaml
-ownerReferences:
-  - apiVersion: muto.io/v1alpha1
-    kind: Tenant
-    name: my-tenant
-    uid: <uid>
-```
-
-### Status Conditions
-Reconcilers report detailed status through conditions:
-
-```yaml
-status:
-  conditions:
-    - type: Ready
-      status: "True"
-      reason: Scheduled
-      message: "Agents running"
-    - type: Available
-      status: "True"
-      reason: Running
-      message: "All agents healthy"
-```
-
-## Reconciliation Guarantees
-
-- **At-least-once**: Actions are guaranteed to execute at least once
-- **Idempotent**: Repeated reconciliation with same state produces same result
-- **Progressive**: State converges toward desired configuration
-- **Ordered**: Dependencies are respected (Tenant before AgentJob, etc.)
-
-## Troubleshooting Reconcilers
-
-### Check Reconciler Status
 ```bash
-# View controller logs
-kubectl logs -n muto-system deployment/muto-controller -f
-
-# Check reconciler events
-kubectl describe tenant my-tenant
-kubectl describe agentjob my-job
+kubectl logs -n muto-system deployment/muto-operator -f
+kubectl get tenant my-tenant -o yaml
+kubectl get agentjob my-job -n agents-my-tenant -o yaml
 ```
 
-### Common Issues
+**A job has no phase:** its Tenant doesn't exist, or the job isn't in the Tenant's `spec.namespace`. The log names which.
 
-**Reconciler loops not progressing:**
-- Check for finalizer conflicts
-- Verify RBAC permissions
-- Review controller logs for errors
+**A job stays `Pending`:** an agent can't be created, for example because `image` is missing or a role isn't a valid container name. On Cloud Foundry, the app may still be staging.
 
-**Jobs not scheduling:**
-- Verify trigger conditions
-- Check message bus connectivity
-- Review job status conditions
+**A job stays `Running`:** look at its Pods. An image that can't be pulled, for example, doesn't fail the job:
 
-## Detailed Reference
+```bash
+kubectl get pods -n agents-my-tenant -l muto.io/job=my-job
+```
 
-For complete reconciler implementation details and API specifications, see:
+## See Also
 
-[:octicons-book-24: **Architecture: Reconcilers**](../architecture/reconcilers.md) - Deep dive into reconciler design, state machines, and implementation patterns
-
-## Related Documentation
-
-- **[Architecture: Agent Lifecycle](../architecture/agent-lifecycle.md)** - Agent execution model and lifecycle
-- **[Usage: Scheduling Agent Jobs](../usage/scheduling-agent-jobs.md)** - Practical guide to scheduling jobs
-- **[Development: Contributing](../development/contributing.md)** - Contributing improvements to reconcilers
+- [Architecture: Reconcilers](../architecture/reconcilers.md)
+- [Architecture: Agent Lifecycle](../architecture/agent-lifecycle.md)
+- [Scheduling Agent Jobs](../usage/scheduling-agent-jobs.md)

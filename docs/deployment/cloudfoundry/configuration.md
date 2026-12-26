@@ -1,6 +1,6 @@
 # CloudFoundry-Specific Configuration
 
-Advanced CloudFoundry configuration options for Muto.
+Configuration of Muto on CloudFoundry, and of the orgs and spaces its agents run in.
 
 ## Environment Variables
 
@@ -20,9 +20,12 @@ cf set-env muto-operator CF_PASSWORD '<password>'
 # Tenant isolation
 cf set-env muto-operator CF_ISOLATION_TIER shared
 cf set-env muto-operator CF_SHARED_ORG muto-platform
+
+# The operator reads the variables when it starts
+cf restart muto-operator
 ```
 
-A `cf push` overwrites values set with `cf set-env` for any variable the manifest also lists, so change those in the manifest.
+The next `cf push` sets the variables in the manifest back to the values there. Change those in the manifest too, and use `cf set-env` alone only for credentials.
 
 See [Environment Variables](../../configuration/environment-variables.md) for the full list. The operator reads no message bus, reconciler or resource settings.
 
@@ -30,16 +33,15 @@ With `shared`, each tenant needs a space named after it in `CF_SHARED_ORG`. With
 
 ### Logging Configuration
 
-Logging is configurable. The operator writes structured JSON lines to stderr by default. Set `MUTO_LOG_FORMAT` (`json`, default, or `console`) and `MUTO_LOG_LEVEL` (`debug`/`info`/`warn`/`error`, default `info`).
+The operator writes structured JSON lines to stdout by default. Set `MUTO_LOG_FORMAT` (`json`, default, or `console`) and `MUTO_LOG_LEVEL` (`debug`/`info`/`warn`/`error`, default `info`).
 
 ## Manifest Configuration
 
-Push with `-p bin/` after copying `deploy/cf/.profile` into `bin/`. Before starting
-the app, set `CF_USERNAME`, `CF_PASSWORD` and `KUBECONFIG_B64` with `cf set-env`, as
-[Cluster access](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md#cluster-access)
-describes.
+Build the binary with `GOOS=linux GOARCH=amd64 make build`, copy `deploy/cf/.profile` into `bin/`, and push with `-p bin/`. Before starting the app, set `CF_USERNAME`, `CF_PASSWORD` and `KUBECONFIG_B64` with `cf set-env` rather than committing them to a manifest. [Cluster access](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md#cluster-access) describes how to create the kubeconfig, and [Step 4](./install.md#step-4-deploy-muto-operator) of the installation shows all commands.
 
 ### Basic Manifest
+
+`deploy/cf/manifest.yml` is ready to use. This variant sets the CF API address and the `shared` tier too:
 
 ```yaml
 ---
@@ -47,18 +49,18 @@ version: 1
 applications:
   - name: muto-operator
     memory: 512M
-    disk: 1G
-    instances: 1
+    disk_quota: 1G
+    instances: 1  # leader election is off here
     stack: cflinuxfs4
-    buildpack: binary_buildpack
+    buildpacks:
+      - binary_buildpack
     command: ./muto-operator
     no-route: true
     health-check-type: process
-    timeout: 180
-    
+
     env:
       MUTO_PLATFORM: cf
-      KUBECONFIG: /home/vcap/app/kubeconfig
+      KUBECONFIG: /home/vcap/app/kubeconfig  # written by .profile
       CF_API_URL: https://api.cf.example.com
       CF_ISOLATION_TIER: shared
       CF_SHARED_ORG: muto-platform
@@ -72,26 +74,26 @@ version: 1
 applications:
   - name: muto-operator
     memory: 1G
-    disk: 2G
+    disk_quota: 2G
     instances: 1  # leader election is off here
     stack: cflinuxfs4
-    buildpack: binary_buildpack
+    buildpacks:
+      - binary_buildpack
     command: ./muto-operator
     no-route: true
     health-check-type: process
-    timeout: 180
-    
+
     env:
       MUTO_PLATFORM: cf
-      
-      KUBECONFIG: /home/vcap/app/kubeconfig
+      KUBECONFIG: /home/vcap/app/kubeconfig  # written by .profile
+
       CF_API_URL: https://api.cf.example.com
       CF_ISOLATION_TIER: shared
       CF_SHARED_ORG: muto-platform
-      
+
       MUTO_LOG_FORMAT: json
       MUTO_LOG_LEVEL: info
-    
+
     metadata:
       labels:
         tier: platform
@@ -100,236 +102,175 @@ applications:
 
 ## Service Binding
 
-### VCAP_SERVICES
+The operator uses no services: it stores nothing in a database, doesn't connect to a message bus, and doesn't read `VCAP_SERVICES`. Services are for your agents.
 
-CloudFoundry injects service credentials via `VCAP_SERVICES` environment variable.
+Muto creates no bindings either. Push the [runner app](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md#agent-runner-apps) of a role yourself and bind the service to it. For the role `worker` of the tenant `tenant-a`, in the directory with the agent's code:
 
-Access in code:
+```bash
+cf target -o muto-platform -s tenant-a
+
+# A service outside of CloudFoundry
+cf create-user-provided-service tenant-a-nats \
+  -p '{"url": "nats://user:pass@nats.example.com:4222"}'
+
+cf push muto-tenant-a-worker --task     # CF CLI v8
+cf bind-service muto-tenant-a-worker tenant-a-nats
+```
+
+To bind a managed service, create it with `cf create-service`. `cf marketplace` lists what your platform offers.
+
+The agent finds the credentials in `VCAP_SERVICES`. In Go:
 
 ```go
 package main
 
 import (
-    "encoding/json"
-    "os"
+	"encoding/json"
+	"fmt"
+	"os"
 )
 
-type ServiceCreds struct {
-    Credentials map[string]interface{} `json:"credentials"`
-    Name        string                 `json:"name"`
+type service struct {
+	Name        string         `json:"name"`
+	Credentials map[string]any `json:"credentials"`
 }
 
-func getServiceCreds(serviceName string) ServiceCreds {
-    vcap := os.Getenv("VCAP_SERVICES")
-    var services map[string][]ServiceCreds
-    json.Unmarshal([]byte(vcap), &services)
-    
-    for _, service := range services[serviceName] {
-        if service.Name == serviceName {
-            return service
-        }
-    }
-    return ServiceCreds{}
+// credentials returns the credentials of the service instance with this name.
+func credentials(name string) (map[string]any, error) {
+	// The keys are the kinds of service, such as "user-provided"
+	var kinds map[string][]service
+	if err := json.Unmarshal([]byte(os.Getenv("VCAP_SERVICES")), &kinds); err != nil {
+		return nil, fmt.Errorf("read VCAP_SERVICES: %w", err)
+	}
+	for _, services := range kinds {
+		for _, s := range services {
+			if s.Name == name {
+				return s.Credentials, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("service %q is not bound", name)
 }
-```
-
-### User-Provided Services
-
-Create for external services:
-
-```bash
-# NATS cluster
-cf create-user-provided-service muto-nats \
-  -p '{"url": "nats://user:pass@nats.example.com:4222"}'
-
-# PostgreSQL for state
-cf create-user-provided-service muto-postgres \
-  -p '{"host": "pg.example.com", "port": 5432, "username": "muto", "password": "secret", "database": "muto"}'
-
-# Credentials
-cf create-user-provided-service muto-credentials \
-  -p '{"admin_api_key": "key-123", "admin_username": "admin"}'
-```
-
-### Managed Services
-
-If using CF-managed services:
-
-```bash
-# Create Postgres instance
-cf create-service postgres standard muto-db
-
-# Create Redis cache
-cf create-service redis standard muto-cache
-
-# Bind to application
-cf bind-service muto-operator muto-db
-cf bind-service muto-operator muto-cache
 ```
 
 ## Organization and Space Management
 
+Muto creates no orgs, spaces, quotas or roles.
+
 ### Multi-Tenant Setup
 
-Create isolated spaces for each tenant:
+Create what the isolation tier needs for each tenant:
 
 ```bash
-# Create organization
-cf create-org customer-a
+# CF_ISOLATION_TIER=shared
+cf create-space tenant-a -o muto-platform
 
-# Create spaces
-cf create-space production -o customer-a
-cf create-space staging -o customer-a
-cf create-space dev -o customer-a
-
-# Set quotas
-cf create-space-quota production-quota -o customer-a \
-  -m 100G -r 5 -s 10
-
-cf assign-space-quota production-quota production -o customer-a
+# CF_ISOLATION_TIER=dedicated
+cf create-org tenant-a
+cf create-space muto-agents -o tenant-a
 ```
 
-### RBAC Configuration
+### Roles
 
-#### Organization Role Assignment
+The account in `CF_USERNAME` needs the role Space Developer in the space of every tenant:
 
 ```bash
-# Org manager
-cf set-org-role user@customer-a.com customer-a OrgManager
-
-# Billing manager
-cf set-org-role finance@customer-a.com customer-a BillingManager
+cf set-space-role muto-service muto-platform tenant-a SpaceDeveloper
 ```
 
-#### Space Role Assignment
+Give the users of a tenant roles only in their own space. A Space Developer can see and change the runner apps and tasks there:
 
 ```bash
-# Space developer
-cf set-space-role dev@customer-a.com customer-a production SpaceDeveloper
+cf set-space-role dev@customer-a.com muto-platform tenant-a SpaceDeveloper
+cf set-space-role audit@customer-a.com muto-platform tenant-a SpaceAuditor
+```
 
-# Space manager
-cf set-space-role ops@customer-a.com customer-a production SpaceManager
+### Quotas
 
-# Space auditor
-cf set-space-role audit@customer-a.com customer-a production SpaceAuditor
+A quota for a tenant's space limits the memory its agents can use. When it is used up, new agents wait and their jobs stay `Pending`:
+
+```bash
+cf target -o muto-platform
+cf create-space-quota tenant-quota -m 10G -i 1G -s 10
+cf set-space-quota tenant-a tenant-quota
+```
+
+An org quota limits all spaces of an org together:
+
+```bash
+cf create-org-quota muto-quota -m 500G -i 1G -r 100 -s 50
+cf set-org-quota muto-platform muto-quota
 ```
 
 ## Security Configuration
 
-### Network Policies
-
-Define allowed traffic between apps:
-
-```bash
-# Allow muto-operator to talk to muto-nats
-cf add-network-policy muto-operator muto-nats --protocol tcp --port 4222
-
-# Allow tenant-a-worker to talk to message bus
-cf add-network-policy tenant-a-worker muto-nats --protocol tcp --port 4222
-
-# View policies
-cf network-policies
-```
-
 ### Security Groups
 
-Create security group for external message bus:
+Agents need outgoing access to the services they use. The operator doesn't connect to a message bus. A security group takes IP addresses or ranges, not host names:
 
 ```bash
-cat > muto-messagebeus-sg.json <<'EOF'
+cat > muto-external-sg.json <<'EOF'
 [
   {
     "protocol": "tcp",
-    "destination": "nats.example.com",
-    "ports": "4222"
+    "destination": "203.0.113.20",
+    "ports": "4222",
+    "description": "NATS"
   },
   {
     "protocol": "tcp",
-    "destination": "kafka.example.com",
-    "ports": "9092"
+    "destination": "203.0.113.32/29",
+    "ports": "9092",
+    "description": "Kafka"
   }
 ]
 EOF
 
 cf create-security-group muto-external muto-external-sg.json
-cf bind-security-group muto-external muto-platform muto-system
+cf bind-security-group muto-external muto-platform --space tenant-a
 ```
 
-### Route Security
+### Routes
 
-Configure HTTPS for exposed routes:
+The operator serves metrics and health checks without authentication, and has no route (`no-route: true`). Don't map one.
+
+## Tasks
+
+Each agent is a task of its role's runner app. Look at them in the tenant's space:
 
 ```bash
-# Map custom domain with SSL
-cf map-route muto-operator example.com --hostname muto
-
-# Create SSL certificate
-cf create-shared-domain example.com --https-only
-
-# Update app manifest
-cf push -f manifest.yml
+cf target -o muto-platform -s tenant-a
+cf apps                                # find the runner app
+cf tasks <runner-app>
+cf task <runner-app> <task-id>
+cf logs <runner-app> --recent
 ```
 
-## Task Configuration
+To stop a job, delete its `AgentJob`. If you end a task yourself with `cf terminate-task`, its job becomes `Failed`.
 
-### Run Tasks Directly
-
-Execute one-off tasks in CloudFoundry:
-
-```bash
-# Run a task
-cf run-task muto-operator \
-  --command="./bin/muto-migrate" \
-  --name migration-task-1 \
-  --memory 256M \
-  --disk 512M
-
-# Monitor task
-cf tasks muto-operator
-cf task muto-operator 1
-
-# Stream task logs
-cf logs muto-operator --recent
-```
-
-### Scheduled Tasks
-
-Use Cloud Scheduler or similar for recurring tasks:
-
-```bash
-# Daily backup at 2 AM
-cf create-scheduled-task muto-operator \
-  --command="./bin/muto-backup" \
-  --expression="0 2 * * *" \
-  --name backup-daily
-```
+Muto runs no jobs on a schedule. Create the `AgentJob` from a scheduler you already have, see [Scheduling Agent Jobs](../../usage/scheduling-agent-jobs.md).
 
 ## Monitoring and Logging
 
 ### Application Metrics
 
-CloudFoundry provides built-in metrics:
-
 ```bash
-# Current metrics
+# CPU, memory and disk of the operator
 cf app muto-operator
 
-# Detailed metrics
-cf app muto-operator --guid | xargs -I {} \
-  curl https://api.cf.example.com/v2/apps/{}/stats
+# The same as JSON
+cf curl "/v3/apps/$(cf app muto-operator --guid)/processes/web/stats"
+
+# Muto's own metrics, in the Prometheus format
+cf ssh muto-operator -c 'curl -s localhost:8080/metrics'
 ```
 
-### Log Streaming
+See [Monitoring and Observability](../../operations/monitoring-observability.md) for what the metrics mean.
 
-### Real-time logs
-
-```bash
-cf logs muto-operator
-```
-
-### Recent logs
+### Logs
 
 ```bash
+cf logs muto-operator             # follow
 cf logs muto-operator --recent
 ```
 
@@ -343,116 +284,42 @@ cf create-user-provided-service logs-drain \
   -l syslog://logs.example.com:514
 
 cf bind-service muto-operator logs-drain
-cf restage muto-operator
 ```
 
-## Cost Management
+A service instance belongs to one space. For the agents' logs, create a drain in the tenant's space and bind it to the runner apps.
 
-### Quotas and Limits
+## Backup and Recovery
 
-Define organization quotas:
+The operator app stores nothing, so there is nothing in it to back up. Keep the manifest in version control and the credentials in a secret store. To recover the app, [build it and create its kubeconfig](./install.md#step-2-prepare-muto-application), then [deploy it](./install.md#step-4-deploy-muto-operator).
 
-```bash
-# Create quota
-cf create-quota muto-quota \
-  -m 500G \
-  -i 1G \
-  -r 100 \
-  -s 50
-
-# Apply quota
-cf set-quota muto-platform muto-quota
-```
-
-### Space Quotas
-
-```bash
-# Per-space limits
-cf create-space-quota muto-space-quota \
-  -m 100G \
-  -i 512M \
-  -r 20 \
-  -s 10 \
-  -o muto-platform
-
-cf assign-space-quota muto-space-quota muto-system -o muto-platform
-```
-
-## Backup and Disaster Recovery
-
-### Backup Configuration
-
-```bash
-# Backup manifest
-cf apps > backup-apps.txt
-
-# Export org/space config
-cf export-config --path exported-config.zip
-
-# Backup service bindings
-cf services > backup-services.txt
-```
-
-### Recovery Procedure
-
-```bash
-# Restore from exported config
-cf import-config exported-config.zip
-
-# Rebind services
-cf bind-service muto-operator muto-nats
-
-# Restage application
-cf restage muto-operator
-```
+The state of Tenants and jobs is in the Muto resources, see [Backup and Recovery](../../operations/backup-recovery.md).
 
 ## Troubleshooting
 
 ### Application Crashes
 
-Check crash logs:
 ```bash
-cf logs muto-operator --recent | grep ERROR
-cf app muto-operator
-# Look for exit code in event history
+cf events muto-operator           # crashes, with their exit code
+cf logs muto-operator --recent | grep '"level":"error"'
 ```
 
 ### Out of Memory
 
-Increase memory:
+`cf app muto-operator` shows the memory in use. To raise the limit, which restarts the app:
+
 ```bash
 cf scale muto-operator -m 1G
 ```
 
-Monitor memory:
+Change it in the manifest too, otherwise the next push sets it back.
+
+### An Agent Can't Reach a Service
+
 ```bash
-cf app muto-operator | grep memory
-```
-
-### Startup Timeout
-
-Increase timeout in manifest:
-```yaml
-timeout: 300
-```
-
-Or via command:
-```bash
-cf update-app-manifest muto-operator --startup-timeout 300
-```
-
-### Service Connection Issues
-
-Verify service binding:
-```bash
-cf services
-cf service-key muto-nats default
-```
-
-Check firewall/security groups:
-```bash
-cf security-groups
-cf running-security-groups
+cf target -o muto-platform -s tenant-a
+cf services                              # is the service bound to the runner app?
+cf env <runner-app>                      # shows VCAP_SERVICES, with the credentials
+cf space tenant-a --security-group-rules # is the address allowed?
 ```
 
 ---

@@ -6,55 +6,56 @@ Muto is a Kubernetes-native agent scheduler and orchestrator for multi-agent AI 
 
 ## The Problem
 
-Coordinating multiple AI agents across distributed platforms is complex:
+Running multiple AI agents across distributed platforms is complex:
 
 - **Multi-platform headache**: You need to support both Kubernetes and CloudFoundry, but they have different APIs and operational models
-- **Coordination complexity**: Agents need to communicate and coordinate, but building message-based systems is error-prone
-- **Tenant isolation**: In multi-tenant environments, you need complete isolation-compute, network, storage, messaging
-- **Operational burden**: Monitoring, scaling, and maintaining agent workloads across platforms is time-consuming
-- **Integration friction**: Existing orchestration tools don't understand AI agent patterns and state management
+- **Lifecycle tracking**: Someone has to start the agents, notice when they finish or fail, and clean up after them
+- **Tenant separation**: In multi-tenant environments, each tenant's agents need a place of their own
+- **Integration friction**: LLMs need a way to start and follow agents themselves
 
 ## What Muto Solves
 
 Muto provides a unified framework for:
 
-- **Multi-platform support**: Deploy and manage agents across Kubernetes and CloudFoundry with identical code
-- **Seamless coordination**: Use structured messaging for reliable inter-agent communication
-- **Tenant isolation**: Complete isolation guarantees at compute, network, storage, and messaging layers
-- **Operational efficiency**: Built-in observability, health checks, and automated reconciliation
-- **Extensibility**: Pluggable reconcilers and message bus implementations for custom needs
+- **Multi-platform support**: Run agents on Kubernetes or CloudFoundry with the same resources
+- **Job tracking**: One status for all agents of a job, and automatic cleanup after completion
+- **Tenant separation**: A namespace, org or space for each tenant
+- **Operational efficiency**: Metrics, structured logs, health checks, and automated reconciliation
+- **LLM integration**: An MCP server through which Claude and other clients start agents
 - **Kubernetes-native**: CRD-based definitions, controller pattern, standard Kubernetes tooling
 
 ## Who Should Use Muto
 
 | Role | Use Case |
 |------|----------|
-| **AI/ML Engineers** | Build multi-agent workflows without worrying about orchestration plumbing |
-| **Platform Teams** | Provide unified agent execution across Kubernetes and CloudFoundry |
-| **SREs/Operators** | Operate agent workloads with built-in monitoring, scaling, and health checks |
+| **AI/ML Engineers** | Run agents as jobs without writing Pod manifests or CF tasks |
+| **Platform Teams** | Provide unified agent execution on Kubernetes and CloudFoundry |
+| **SREs/Operators** | Operate agent workloads with built-in metrics, alerts and health checks |
 | **DevOps Engineers** | Integrate agents into existing infrastructure with familiar tools (kubectl, Helm, etc.) |
 
 ## Key Features
 
 ### Multi-Platform Agnostic
 
-Deploy the same agent orchestration logic to Kubernetes or CloudFoundry without code changes. Define jobs once, run anywhere.
+Agents run as Pods on Kubernetes or as tasks on CloudFoundry, defined by the same `AgentJob` resource. An operator serves one of the two, chosen with [`MUTO_PLATFORM`](../configuration/environment-variables.md#muto_platform). It keeps its resources in a Kubernetes API in both cases.
 
-### Flexible Coordination
+### Building Blocks for Coordination
 
-Define complex agent coordination patterns:
-- Sequential workflows (Agent A -> Agent B -> Agent C)
-- Parallel execution (run agents concurrently)
+Muto starts all agents of a job together and records when each has finished. From that you can build:
+- Parallel execution (several agents in one job)
+- Sequential workflows (a script submits one job after another)
 - Fan-out/fan-in patterns (distribute work, aggregate results)
-- Message-driven coordination (agents communicate via message bus)
+- Message-driven coordination (your agents exchange messages over a message bus that you run)
 
-### Secure Multi-Tenancy
+See [Multi-Agent Patterns](../usage/multi-agent-patterns.md).
 
-Each tenant has complete isolation:
-- Separate compute namespaces (K8s namespaces or CF spaces)
-- Isolated messaging (tenant-scoped topic prefixes)
-- Network policies and RBAC boundaries
-- No cross-tenant data leakage
+### Tenants
+
+Each tenant has:
+- A separate namespace (Kubernetes), or an org or space (CloudFoundry)
+- Labels on its Pods and on Muto's metrics
+
+Access control, quotas and network policies between tenants are up to you, see [Multi-Tenant Setup](../configuration/multi-tenant-setup.md#what-you-still-have-to-set-up-yourself).
 
 ### Observable
 
@@ -65,68 +66,47 @@ Each tenant has complete isolation:
 
 ### Extensible Architecture
 
-- Custom reconcilers for domain-specific logic
-- Pluggable message bus (NATS, Kafka, or custom)
-- Webhook validation and mutation
+- [Your own controllers](../usage/examples/custom-reconciler.md) can watch and create Muto's resources
 - MCP server for Claude/LLM integration
 
-### Production-Ready
+### Reliable Operation
 
 - Declarative state management (Kubernetes reconciliation pattern)
-- Automatic retries and error handling
-- Health monitoring and liveness checks
-- Horizontal scaling and load distribution
+- The operator retries its own work, such as creating a Pod. Failed agents aren't restarted, see [Retries](../usage/scheduling-agent-jobs.md#retries)
+- Several operator replicas with leader election
 
 ## Platform Support
 
 | Feature | Kubernetes | CloudFoundry |
 |---------|:-----------:|:------------:|
 | Agent Deployment | ✅ | ✅ |
-| Multi-Agent Coordination | ✅ | ✅ |
-| Message Bus Communication | ✅ | ✅ |
-| Tenant Isolation | ✅ | ✅ |
-| Auto-scaling | ✅ | ✅ |
-| Health Monitoring | ✅ | ✅ |
-| Helm Charts | ✅ | - |
+| Several Agents per Job | ✅ | ✅ |
+| Separate Namespace/Space per Tenant | ✅ | ✅ |
+| Message Bus Topic Passed to Agents | ✅ | - |
 | Metrics Export | ✅ | ✅ |
+| Helm Chart | ✅ | ✅ (runs the operator on Kubernetes, the agents on CloudFoundry) |
 
 ## Architecture at a Glance
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│ Users/Claude (via MCP)                                        │
-└────────────────────┬─────────────────────────────────────────┘
-                     │ Schedule Jobs, Monitor Status
-┌────────────────────▼─────────────────────────────────────────┐
-│ Muto Operator (Kubernetes-native controller)                 │
-│ ├─ Scheduler (state machine, job lifecycle)                  │
-│ ├─ Reconcilers (TenantReconciler, AgentJobReconciler, ...)   │
-│ └─ Event Watchers (watch K8s/CF for events)                  │
-└────────┬───────────────────────────────────────────┬─────────┘
-         │                                           │
-         ▼                                           ▼
-┌────────────────────┐                   ┌──────────────────────┐
-│ Kubernetes         │                   │ CloudFoundry         │
-│ ├─ CRDs            │                   │ ├─ Tasks             │
-│ ├─ Namespaces      │                   │ ├─ Spaces            │
-│ └─ Event Stream    │                   │ └─ Event Stream      │
-└────────────────────┘                   └──────────────────────┘
-         │                                           │
-         └───────────┬───────────────────────────────┘
-                     │
-                     ▼
-            ┌────────────────────┐
-            │ Message Bus         │
-            │ (NATS/Kafka)       │
-            │ Tenant-scoped      │
-            │ topics             │
-            └────────────────────┘
-                     │
-         ┌───────────┴───────────┐
-         ▼                       ▼
-    ┌─────────┐            ┌──────────┐
-    │ Agent A │            │ Agent B  │
-    └─────────┘            └──────────┘
+┌──────────────────────────────┐     ┌──────────────────────────────┐
+│ kubectl                      │     │ Claude / MCP client          │
+└──────────────┬───────────────┘     └──────────────┬───────────────┘
+               │ Tenant, AgentJob                   │ schedule_agent_job, ...
+┌──────────────▼───────────────┐     ┌──────────────▼───────────────┐
+│ Muto Operator                │     │ Muto MCP Server              │
+│ ├─ TenantReconciler          │     │ └─ Scheduler (in memory)     │
+│ ├─ AgentJobReconciler        │     └──────────────┬───────────────┘
+│ └─ AgentFleetReconciler      │                    │
+└──────┬────────────────┬──────┘                    │
+       │                │                           │
+       │ MUTO_PLATFORM  │ MUTO_PLATFORM             │
+       │ = cf           │ = k8s                     │
+       ▼                ▼                           ▼
+┌──────────────┐ ┌──────────────────────────────────────────────────┐
+│ CloudFoundry │ │ Kubernetes                                       │
+│ └─ Tasks     │ │ └─ Pods                                          │
+└──────────────┘ └──────────────────────────────────────────────────┘
 ```
 
 ## Next Steps
@@ -134,6 +114,6 @@ Each tenant has complete isolation:
 1. **[Core Concepts](../getting-started/concepts.md)** - Understand key Muto concepts
 2. **[Quick Start](../getting-started/quick-start.md)** - Get running in 5 minutes
 3. **[Installation](../getting-started/installation.md)** - Detailed setup instructions
-4. **Architecture Overview** - Deep dive into system design (coming in Phase 2)
+4. **[Architecture Overview](../getting-started/architecture-overview.md)** - How the parts work together
 
 ---

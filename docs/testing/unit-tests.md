@@ -13,51 +13,27 @@ Unit tests verify individual functions and types in isolation. They are:
 
 ## Test Structure
 
-All unit tests use Ginkgo for consistent structure:
+Unit tests use the standard `testing` package. (The integration suites use Ginkgo; see [Integration Tests](./integration-tests.md).)
 
 ```go
-package agent_test
+package tenant_test
 
 import (
-    "testing"
-    "github.com/muto-io/muto/core/agent"
-    . "github.com/onsi/ginkgo/v2"
-    . "github.com/onsi/gomega"
+	"testing"
+
+	"github.com/muto-io/muto/core/tenant"
 )
 
-func TestAgent(t *testing.T) {
-    RegisterFailHandler(Fail)
-    RunSpecs(t, "Agent Suite")
+func TestValidateRejectsUnknownTier(t *testing.T) {
+	err := tenant.Validate(tenant.Tenant{
+		ID:            "acme",
+		Namespace:     "acme-agents",
+		IsolationTier: "gold",
+	})
+	if err == nil {
+		t.Fatal("expected an error for an unknown isolation tier")
+	}
 }
-
-var _ = Describe("AgentJob", func() {
-    Describe("Validate", func() {
-        It("rejects jobs with missing tenant", func() {
-            job := &agent.AgentJob{
-                Metadata: agent.Metadata{Name: "test"},
-            }
-            err := job.Validate()
-            Expect(err).To(HaveOccurred())
-            Expect(err.Error()).To(ContainSubstring("tenant"))
-        })
-
-        It("accepts valid jobs", func() {
-            job := &agent.AgentJob{
-                Metadata: agent.Metadata{
-                    Name:   "test",
-                    Tenant: "tenant-a",
-                },
-                Spec: agent.JobSpec{
-                    Agents: []agent.AgentSpec{
-                        {Name: "worker", Image: "image:v1"},
-                    },
-                },
-            }
-            err := job.Validate()
-            Expect(err).NotTo(HaveOccurred())
-        })
-    })
-})
 ```
 
 ## Test File Organization
@@ -65,18 +41,15 @@ var _ = Describe("AgentJob", func() {
 Unit tests live next to source code:
 
 ```
-cmd/
-├── operator.go
-└── operator_test.go       # Tests for operator.go
-
 core/
-├── scheduler.go
-├── scheduler_test.go      # Tests for scheduler.go
-└── agent/
-    ├── job.go
-    ├── job_test.go        # Tests for job.go
-    └── state_machine.go
-        state_machine_test.go
+├── scheduler/
+│   ├── scheduler.go
+│   ├── scheduler_test.go
+│   ├── statemachine.go
+│   └── statemachine_test.go
+└── tenant/
+    ├── validator.go
+    └── validator_test.go
 ```
 
 **Naming convention:** `_test.go` suffix
@@ -85,319 +58,91 @@ core/
 
 ### 1. Test One Behavior Per Test
 
-Each test should verify exactly one behavior:
+Each test should verify exactly one behavior, and its name should say which: `TestScheduleDuplicateJobIDRejected` is better than `TestSchedule2`.
 
-```go
-// ✅ Good: Single responsibility
-It("rejects job with no agents", func() {
-    job := &agent.AgentJob{Spec: agent.JobSpec{}}
-    err := job.Validate()
-    Expect(err).To(HaveOccurred())
-})
-
-// ❌ Bad: Multiple behaviors
-It("validates job", func() {
-    job1 := &agent.AgentJob{Spec: agent.JobSpec{}}
-    err := job1.Validate()
-    Expect(err).To(HaveOccurred())
-    
-    job2 := &agent.AgentJob{...valid...}
-    err = job2.Validate()
-    Expect(err).NotTo(HaveOccurred())
-})
-```
-
-### 2. Use Descriptive Test Names
-
-Test names should describe what behavior is being tested:
-
-```go
-// ✅ Good: Describes behavior
-It("transitions from Pending to Scheduled", func() { ... })
-It("rejects invalid state transitions", func() { ... })
-It("increments retry count on failure", func() { ... })
-
-// ❌ Bad: Vague
-It("test transition", func() { ... })
-It("state machine works", func() { ... })
-It("handles retries", func() { ... })
-```
-
-### 3. Table-Driven Tests
+### 2. Table-Driven Tests
 
 Use table tests for multiple related test cases:
 
 ```go
-// ✅ Good: DRY, comprehensive
-DescribeTable("Validate",
-    func(job *agent.AgentJob, expectErr bool) {
-        err := job.Validate()
-        if expectErr {
-            Expect(err).To(HaveOccurred())
-        } else {
-            Expect(err).NotTo(HaveOccurred())
-        }
-    },
-    Entry("valid job", validJob, false),
-    Entry("missing tenant", jobNoTenant, true),
-    Entry("empty agents list", jobNoAgents, true),
-    Entry("invalid image", jobBadImage, true),
-)
-
-// ❌ Bad: Repetitive
-It("validates valid job", func() { ... })
-It("rejects job missing tenant", func() { ... })
-It("rejects job with no agents", func() { ... })
-It("rejects job with bad image", func() { ... })
+func TestTransition(t *testing.T) {
+	tests := []struct {
+		name    string
+		from    agent.Phase
+		event   scheduler.Event
+		want    agent.Phase
+		wantErr bool
+	}{
+		{"spawned", agent.PhasePending, scheduler.EventSpawned, agent.PhaseRunning, false},
+		{"agent failed", agent.PhaseRunning, scheduler.EventAgentFailed, agent.PhaseFailed, false},
+		{"invalid", agent.PhasePending, scheduler.EventAllComplete, agent.PhasePending, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := scheduler.Transition(tt.from, tt.event)
+			if got != tt.want || (err != nil) != tt.wantErr {
+				t.Errorf("Transition() = %v, %v", got, err)
+			}
+		})
+	}
+}
 ```
 
-### 4. Arrange-Act-Assert Pattern
+### 3. Arrange-Act-Assert Pattern
 
-Structure tests clearly:
+Set up the input, execute the behavior, then check the result, in that order.
 
-```go
-It("schedules job on available node", func() {
-    // Arrange: set up test data
-    job := &agent.AgentJob{...}
-    mockScheduler := NewMockScheduler()
-    mockScheduler.AddNode(&Node{Name: "node-1", Free: true})
-    
-    // Act: execute the behavior
-    err := mockScheduler.Schedule(job)
-    
-    // Assert: verify results
-    Expect(err).NotTo(HaveOccurred())
-    Expect(mockScheduler.JobOnNode(job, "node-1")).To(BeTrue())
-})
-```
+### 4. Test Error Cases
 
-### 5. Test Error Cases
-
-Always test both success and failure paths:
-
-```go
-Describe("CreateJob", func() {
-    It("creates job when input is valid", func() {
-        job, err := scheduler.CreateJob(validSpec)
-        Expect(err).NotTo(HaveOccurred())
-        Expect(job.ID).NotTo(BeEmpty())
-    })
-
-    It("rejects job when tenant is invalid", func() {
-        spec := validSpec
-        spec.Tenant = "invalid@#$"
-        _, err := scheduler.CreateJob(spec)
-        Expect(err).To(HaveOccurred())
-        Expect(err.Error()).To(ContainSubstring("invalid tenant"))
-    })
-
-    It("rejects job when resources are too large", func() {
-        spec := validSpec
-        spec.Resources.Memory = "1000Gi" // Unreasonable
-        _, err := scheduler.CreateJob(spec)
-        Expect(err).To(HaveOccurred())
-        Expect(err.Error()).To(ContainSubstring("resource"))
-    })
-})
-```
+Always test both success and failure paths.
 
 ## Mocking Dependencies
 
-### Mock Objects
-
-Mock external dependencies to keep tests isolated:
+Replace external systems with small hand-written fakes. The scheduler talks to a platform only through `scheduler.PlatformAdapter`:
 
 ```go
-// Define mock
-type MockMessageBus struct {
-    PublishCalls []PublishCall
-    PublishErr   error
+type fakeAdapter struct{ spawned int }
+
+func (f *fakeAdapter) SpawnAgent(context.Context, *agent.Spec) (string, error) {
+	f.spawned++
+	return "agent-1", nil
 }
 
-func (m *MockMessageBus) Publish(ctx context.Context, topic string, msg []byte) error {
-    m.PublishCalls = append(m.PublishCalls, PublishCall{
-        Topic: topic,
-        Msg:   msg,
-    })
-    return m.PublishErr
+func (f *fakeAdapter) TerminateAgent(context.Context, string) error { return nil }
+
+func (f *fakeAdapter) WatchAgent(context.Context, string) (<-chan agent.Event, error) {
+	ch := make(chan agent.Event)
+	close(ch)
+	return ch, nil
 }
 
-// Use in test
-It("publishes job status change", func() {
-    mockBus := &MockMessageBus{}
-    scheduler := NewScheduler(mockBus)
-    
-    job := &agent.AgentJob{...}
-    err := scheduler.Schedule(job)
-    
-    Expect(err).NotTo(HaveOccurred())
-    Expect(len(mockBus.PublishCalls)).To(Equal(1))
-    Expect(mockBus.PublishCalls[0].Topic).To(Equal("job.scheduled"))
-})
+func (f *fakeAdapter) AgentStatus(context.Context, string) (*agent.Event, error) {
+	return nil, nil // still running
+}
+
+func TestScheduleSpawnsOneAgent(t *testing.T) {
+	adapter := &fakeAdapter{}
+	s := scheduler.NewDefaultScheduler(adapter)
+	job := &agent.Job{
+		ID:       "job-1",
+		TenantID: "acme",
+		Spec:     agent.Spec{TenantRef: "acme", Agents: []agent.AgentRole{{Role: "worker", MaxReplicas: 1}}},
+	}
+
+	if err := s.Schedule(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if adapter.spawned != 1 {
+		t.Errorf("spawned %d agents, want 1", adapter.spawned)
+	}
+}
 ```
 
-### Testing with Mocks
-
-```go
-Describe("Scheduler", func() {
-    var scheduler *Scheduler
-    var mockPlatform *MockPlatformAdapter
-
-    BeforeEach(func() {
-        mockPlatform = &MockPlatformAdapter{}
-        scheduler = NewScheduler(mockPlatform)
-    })
-
-    It("allocates resources via platform", func() {
-        mockPlatform.On("AllocateResources").Return(nil)
-        job := newTestJob()
-        
-        err := scheduler.Schedule(context.Background(), job)
-        
-        Expect(err).NotTo(HaveOccurred())
-        mockPlatform.AssertCalled(t, "AllocateResources")
-    })
-
-    It("retries allocation on transient failure", func() {
-        callCount := 0
-        mockPlatform.On("AllocateResources").Run(func(args mock.Arguments) {
-            callCount++
-        }).Return(errors.New("transient")).Once()
-        mockPlatform.On("AllocateResources").Return(nil).Once()
-        
-        err := scheduler.Schedule(context.Background(), job)
-        
-        Expect(err).NotTo(HaveOccurred())
-        Expect(callCount).To(Equal(2)) // Retried
-    })
-})
-```
+More fakes are in `core/scheduler/scheduler_test.go`.
 
 ## Test Helpers
 
-### Helper Functions
-
-Create reusable test helpers:
-
-```go
-// test/common/helpers.go
-package test
-
-import "github.com/muto-io/muto/core/agent"
-
-func NewTestAgentJob(name, tenant string) *agent.AgentJob {
-    return &agent.AgentJob{
-        Metadata: agent.Metadata{
-            Name:   name,
-            Tenant: tenant,
-        },
-        Spec: agent.JobSpec{
-            Agents: []agent.AgentSpec{
-                {
-                    Name:    "worker",
-                    Image:   "alpine:latest",
-                    Command: []string{"true"},
-                },
-            },
-        },
-    }
-}
-
-func NewTestJobWithSpec(name string, spec agent.JobSpec) *agent.AgentJob {
-    job := NewTestAgentJob(name, "default")
-    job.Spec = spec
-    return job
-}
-
-// Use in tests
-It("processes job", func() {
-    job := test.NewTestAgentJob("test", "tenant-a")
-    // ...
-})
-```
-
-### Test Fixtures
-
-Share test data across multiple tests:
-
-```go
-// test/fixtures/jobs.go
-package fixtures
-
-var (
-    ValidJobSpec = JobSpec{
-        Agents: []AgentSpec{
-            {Name: "worker", Image: "myimage:v1"},
-        },
-    }
-
-    MultiAgentSpec = JobSpec{
-        Agents: []AgentSpec{
-            {Name: "producer", Image: "prod:v1"},
-            {Name: "consumer", Image: "cons:v1"},
-        },
-    }
-
-    LongRunningSpec = JobSpec{
-        Timeout: "10m",
-        Agents: []AgentSpec{
-            {Name: "processor", Image: "proc:v1"},
-        },
-    }
-)
-
-// Use in tests
-It("processes multi-agent job", func() {
-    job := NewTestJobWithSpec("test", fixtures.MultiAgentSpec)
-    // ...
-})
-```
-
-## Assertions
-
-Use clear, specific assertions:
-
-```go
-// ✅ Good: Clear, specific
-Expect(job.Status).To(Equal(agent.StatePending))
-Expect(err.Error()).To(ContainSubstring("invalid tenant"))
-Expect(count).To(BeNumerically(">", 0))
-
-// ❌ Bad: Vague
-Expect(result).To(BeTrue())
-Expect(err).To(HaveOccurred())
-Expect(list).NotTo(BeEmpty())
-```
-
-### Common Matchers
-
-```go
-// Equality
-Expect(value).To(Equal(expected))
-Expect(value).NotTo(Equal(unexpected))
-
-// Errors
-Expect(err).NotTo(HaveOccurred())
-Expect(err).To(HaveOccurred())
-Expect(err.Error()).To(ContainSubstring("message"))
-
-// Strings
-Expect(str).To(Equal("value"))
-Expect(str).To(ContainSubstring("substring"))
-Expect(str).To(MatchRegexp("pattern"))
-
-// Collections
-Expect(list).To(HaveLen(3))
-Expect(list).To(BeEmpty())
-Expect(list).To(ContainElement(item))
-
-// Numeric
-Expect(count).To(BeNumerically(">", 0))
-Expect(value).To(BeNumerically("==", 42))
-
-// Custom
-Expect(obj.Name).To(Equal("expected"))
-```
+Put helpers in the `_test.go` files of the package that uses them, and call `t.Helper()` so failures point at the caller.
 
 ## Running Unit Tests
 
@@ -416,7 +161,7 @@ go test ./core/agent -v
 ### Run Single Test
 
 ```bash
-go test ./core/agent -run TestValidate -v
+go test ./core/tenant -run TestValidateTenant -v
 ```
 
 ### With Coverage
@@ -437,18 +182,6 @@ Detect race conditions:
 go test -race ./...
 ```
 
-### Continuous Mode
-
-Watch for changes and rerun:
-
-```bash
-# Install watcher
-go install github.com/cosmtrek/air@latest
-
-# Run in watch mode
-air
-```
-
 ## Best Practices Checklist
 
 - [ ] One behavior per test
@@ -457,7 +190,7 @@ air
 - [ ] Test both success and failure
 - [ ] Use table tests for variants
 - [ ] Arrange-Act-Assert pattern
-- [ ] Clean up in AfterEach
+- [ ] Clean up with `t.Cleanup`
 - [ ] Use test helpers for DRY code
 - [ ] Test error messages
 - [ ] Keep tests deterministic (no random data)
@@ -473,15 +206,13 @@ air
 
 **Solutions:**
 ```go
-// ✅ Good: Explicit waits
-Eventually(func() bool {
-    return job.Status == Completed
-}).WithTimeout(5 * time.Second).Should(BeTrue())
-
-// ❌ Bad: Sleep
-time.Sleep(1 * time.Second)
-if job.Status != Completed {
-    // Test fails inconsistently
+// Wait for a condition with a deadline instead of sleeping a fixed time
+deadline := time.Now().Add(5 * time.Second)
+for !done() {
+	if time.Now().After(deadline) {
+		t.Fatal("condition not met")
+	}
+	time.Sleep(10 * time.Millisecond)
 }
 ```
 

@@ -46,6 +46,7 @@ Muto has no automatic resource quotas, network policies, OIDC/SSO integration, C
 
 ## Next Steps
 
+- [Security and Compliance](../operations/security-compliance.md) - threats, hardening checklists and framework mapping
 - [Security Configuration](../configuration/tls-security.md) - RBAC detail, metrics exposure, secrets, known limitations
 - [Multi-Tenant Setup](../configuration/multi-tenant-setup.md) - what the `Tenant` CRD provisions and what you add yourself
 - [Platform Design](./platform-design.md) - how agents run on each platform

@@ -59,6 +59,8 @@ make test-integration-cf
 
 ## Performance Baseline
 
+These are run times of the workflows. For job start times and their limits, see [Performance Baselines](./performance-baselines.md).
+
 **Kubernetes E2E:** Average 3:58 per run  
 **CloudFoundry E2E:** About 11 minutes per run, mostly deploying CF  
 **Combined Workflow:** About 11 minutes (parallel execution)
@@ -190,6 +192,8 @@ test/integration/k8s/
 - CF adapter agent lifecycle
 - CF tasks: success, failure, cancellation
 - Multi-agent jobs, tenant isolation, stress and cleanup
+- Shared and dedicated tenancy through the adapter, and how long a short task takes
+- A tenant without a space, and an image that doesn't exist (both need a real CF and are skipped on the mock)
 
 **Test Files** (excerpt):
 ```
@@ -197,6 +201,7 @@ test/integration/cf/
 ├── e2e_adapter_test.go
 ├── e2e_job_lifecycle_test.go
 ├── e2e_isolation_test.go
+├── e2e_tenancy_test.go
 └── ...
 ```
 

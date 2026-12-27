@@ -47,6 +47,11 @@
   - [Simple Job](usage/examples/simple-job.md)
   - [Custom Reconciler](usage/examples/custom-reconciler.md)
   - [Multi-Agent Workflow](usage/examples/multi-agent-workflow.md)
+  - [Error Handling](usage/examples/error-handling.md)
+  - [Message Bus Patterns](usage/examples/messaging-patterns.md)
+  - [External Systems](usage/examples/external-systems.md)
+  - [ETL with Error Recovery](usage/examples/etl-pipeline.md)
+  - [Search Indexing](usage/examples/search-indexing.md)
 
 ## API Reference
 - [API Documentation](api/index.md)
@@ -72,11 +77,13 @@
 - [End-to-End Testing](testing/e2e-tests.md)
 - [Running Tests Locally](testing/running-locally.md)
 - [Test Profiling](testing/test-profiling.md)
+- [Performance Baselines](testing/performance-baselines.md)
 
 ## Operations
 - [Monitoring & Observability](operations/monitoring-observability.md)
 - [Troubleshooting Guide](operations/troubleshooting.md)
 - [Performance Tuning](operations/performance-tuning.md)
+- [Security & Compliance](operations/security-compliance.md)
 - [Backup & Recovery](operations/backup-recovery.md)
 - [FAQs](operations/faqs.md)
 

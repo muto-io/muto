@@ -5,6 +5,7 @@ on:
     workflows:
       - CI
       - E2E Tests
+      - Security
       - Release
       - Build and Deploy GitHub Pages
     types: [completed]

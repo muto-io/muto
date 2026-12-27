@@ -110,9 +110,9 @@ Comprehensive failure handling tests:
 
 High-volume and concurrency tests:
 
-- **High-Volume Job Creation**: Concurrent creation of 10+ jobs with validation
+- **High-Volume Job Creation**: Concurrent creation of 4 jobs with validation
 - **Sequential Job Creation**: Rapid sequential creation with minimal delays
-- **High Replica Counts**: Jobs with up to 10 replicas per role
+- **High Replica Counts**: Jobs with up to 3 replicas per role
 - **Mixed Replica Counts**: Multi-role jobs with varying replica counts
 - **Rapid Job Churn**: Create/delete cycles under stress
 - **Namespace Resource Exhaustion**: Graceful handling of resource limits

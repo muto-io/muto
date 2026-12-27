@@ -20,6 +20,7 @@ import (
 	"github.com/muto-io/muto/platform/k8s/reconcilers"
 	v1alpha1 "github.com/muto-io/muto/platform/k8s/types/v1alpha1"
 	"github.com/muto-io/muto/test/internal/clusterlogs"
+	"github.com/muto-io/muto/test/internal/clusterready"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -186,6 +187,11 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	if err != nil {
 		Skip("Kubernetes cluster not available: failed to create adapter client: " + err.Error())
 	}
+
+	// Specs create Pods in default as soon as the suite starts.
+	saCtx, cancelSA := context.WithTimeout(ctx, time.Minute)
+	defer cancelSA()
+	Expect(clusterready.WaitForDefaultServiceAccount(saCtx, adapterClient)).To(Succeed())
 
 	if err := (&reconcilers.AgentJobReconciler{
 		Client:  mgr.GetClient(),

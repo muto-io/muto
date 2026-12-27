@@ -57,8 +57,11 @@ jobs:
 
   integration-test-k8s:
     name: Integration Tests (K8s)
-    runs-on: ubuntu-latest
+    # Trial for #185: the captured pod sandbox hangs were on 7.0 kernels.
+    runs-on: ubuntu-22.04
     steps:
+      - name: Show kernel version
+        run: uname -r
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         id: go

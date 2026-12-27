@@ -28,12 +28,16 @@ on:
 jobs:
   k8s-e2e:
     name: Kubernetes E2E Tests
-    runs-on: ubuntu-latest
+    # Trial for #185: the captured pod sandbox hangs were on 7.0 kernels.
+    runs-on: ubuntu-22.04
     timeout-minutes: 15
     # Runs in parallel with cf-e2e (no explicit dependency)
     # Isolated via dedicated kubeconfig file and Docker socket
 
     steps:
+      - name: Show kernel version
+        run: uname -r
+
       - name: Checkout code
         uses: actions/checkout@v7
 

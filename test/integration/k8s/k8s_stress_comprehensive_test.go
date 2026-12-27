@@ -46,7 +46,7 @@ var _ = Describe("K8s Comprehensive Stress Testing", func() {
 		})
 
 		It("should handle creation of many concurrent jobs", func() {
-			jobCount := 10
+			jobCount := 4
 			var wg sync.WaitGroup
 			var successCount int32
 
@@ -96,7 +96,7 @@ var _ = Describe("K8s Comprehensive Stress Testing", func() {
 		})
 
 		It("should handle rapid sequential job creation", func() {
-			jobCount := 5
+			jobCount := 3
 
 			for i := 0; i < jobCount; i++ {
 				job := &v1alpha1.AgentJob{
@@ -159,7 +159,7 @@ var _ = Describe("K8s Comprehensive Stress Testing", func() {
 					TenantRef: tenant.Name,
 					Trigger:   v1alpha1.TriggerSpec{Type: "event"},
 					Agents: []v1alpha1.AgentRoleSpec{
-						{Role: "worker", Image: "busybox:latest", MaxReplicas: 10},
+						{Role: "worker", Image: "busybox:latest", MaxReplicas: 3},
 					},
 					MessageBus:         v1alpha1.JobBusSpec{Topic: fmt.Sprintf("tenant.%s.high-replica", tenant.Name)},
 					TTLAfterCompletion: 60,
@@ -183,7 +183,7 @@ var _ = Describe("K8s Comprehensive Stress Testing", func() {
 				client.MatchingLabels{"muto.io/job": "high-replica-job"},
 			)).To(Succeed())
 
-			Expect(len(podList.Items)).To(BeNumerically("<=", 10))
+			Expect(len(podList.Items)).To(BeNumerically("<=", 3))
 			Expect(len(podList.Items)).To(BeNumerically(">", 0))
 		})
 
@@ -194,9 +194,9 @@ var _ = Describe("K8s Comprehensive Stress Testing", func() {
 					TenantRef: tenant.Name,
 					Trigger:   v1alpha1.TriggerSpec{Type: "event"},
 					Agents: []v1alpha1.AgentRoleSpec{
-						{Role: "coordinator", Image: "busybox:latest", MaxReplicas: 2},
-						{Role: "worker", Image: "busybox:latest", MaxReplicas: 5},
-						{Role: "processor", Image: "busybox:latest", MaxReplicas: 3},
+						{Role: "coordinator", Image: "busybox:latest", MaxReplicas: 1},
+						{Role: "worker", Image: "busybox:latest", MaxReplicas: 2},
+						{Role: "processor", Image: "busybox:latest", MaxReplicas: 1},
 					},
 					MessageBus:         v1alpha1.JobBusSpec{Topic: fmt.Sprintf("tenant.%s.mixed-replica", tenant.Name)},
 					TTLAfterCompletion: 60,
@@ -220,7 +220,7 @@ var _ = Describe("K8s Comprehensive Stress Testing", func() {
 				client.MatchingLabels{"muto.io/job": "mixed-replica-job"},
 			)).To(Succeed())
 
-			Expect(len(podList.Items)).To(BeNumerically("<=", 10)) // 2+5+3
+			Expect(len(podList.Items)).To(BeNumerically("<=", 4)) // 1+2+1
 			Expect(len(podList.Items)).To(BeNumerically(">", 0))
 		})
 	})
@@ -250,7 +250,7 @@ var _ = Describe("K8s Comprehensive Stress Testing", func() {
 		})
 
 		It("should handle rapid create and delete of jobs", func() {
-			jobCount := 5
+			jobCount := 3
 			var wg sync.WaitGroup
 			var successCount int32
 
@@ -343,7 +343,7 @@ var _ = Describe("K8s Comprehensive Stress Testing", func() {
 						TenantRef: tenant.Name,
 						Trigger:   v1alpha1.TriggerSpec{Type: "event"},
 						Agents: []v1alpha1.AgentRoleSpec{
-							{Role: "worker", Image: "busybox:latest", MaxReplicas: 5},
+							{Role: "worker", Image: "busybox:latest", MaxReplicas: 2},
 						},
 						MessageBus:         v1alpha1.JobBusSpec{Topic: fmt.Sprintf("tenant.%s.exhaust-%d", tenant.Name, i)},
 						TTLAfterCompletion: 60,

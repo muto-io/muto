@@ -17,6 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// Pod counts in the stress specs are kept small: the more Pods start at once,
+// the more likely the runner's kernel hangs (#185).
 var _ = Describe("Stress Testing", func() {
 	ctx := context.Background()
 	var testCounter int
@@ -46,7 +48,7 @@ var _ = Describe("Stress Testing", func() {
 		})
 
 		It("should handle creation of multiple jobs in sequence", func() {
-			numJobs := 5
+			numJobs := 3
 			createdJobs := make([]*v1alpha1.AgentJob, numJobs)
 
 			// Create multiple jobs sequentially
@@ -93,7 +95,7 @@ var _ = Describe("Stress Testing", func() {
 		})
 
 		It("should handle rapid concurrent job creation", func() {
-			numJobs := 5
+			numJobs := 3
 			jobNames := make([]string, numJobs)
 			createErrs := make([]error, numJobs)
 			var createMutex sync.Mutex
@@ -218,7 +220,7 @@ var _ = Describe("Stress Testing", func() {
 		})
 
 		It("should isolate jobs between multiple tenants", func() {
-			numTenants := 3
+			numTenants := 2
 			jobsPerTenant := 2
 			tenants := make([]*v1alpha1.Tenant, numTenants)
 
@@ -288,7 +290,7 @@ var _ = Describe("Stress Testing", func() {
 	})
 
 	Describe("Resource Quota and Limits", func() {
-		const podQuota = 5
+		const podQuota = 2
 
 		var (
 			nsName string
@@ -331,7 +333,7 @@ var _ = Describe("Stress Testing", func() {
 			createForSpec(ctx, tenant)
 
 			// Try to create more jobs than the quota allows
-			const numJobs = 8
+			const numJobs = 4
 			for i := 0; i < numJobs; i++ {
 				job := &v1alpha1.AgentJob{
 					ObjectMeta: metav1.ObjectMeta{

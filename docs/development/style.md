@@ -2,6 +2,8 @@
 
 Code style guidelines for Muto. We follow Go conventions with additional team standards for consistency.
 
+Unless a snippet names a file, it illustrates a style rule and isn't code from Muto.
+
 ## Formatting
 
 ### Use goimports
@@ -9,11 +11,13 @@ Code style guidelines for Muto. We follow Go conventions with additional team st
 Automatically format imports and code:
 
 ```bash
+go install golang.org/x/tools/cmd/goimports@latest
+
 # Format single file
 goimports -w filename.go
 
-# Format entire directory
-goimports -r ./...
+# Format all files below the current directory
+goimports -w .
 ```
 
 Configure in your editor:
@@ -30,7 +34,7 @@ All code must be formatted with `go fmt`:
 go fmt ./...
 ```
 
-This is enforced in CI.
+CI doesn't check the formatting, so run this before you commit.
 
 ## Naming Conventions
 
@@ -50,10 +54,10 @@ package Job            // Bad
 
 ```go
 platform/k8s/adapter.go
-platform/k8s/reconcilers/job_reconciler.go
+platform/k8s/reconcilers/agentjob_reconciler.go
 
-core/agent/types.go
-core/agent/validation.go
+core/scheduler/scheduler.go
+core/scheduler/statemachine.go
 ```
 
 ### Types and Constants
@@ -294,34 +298,32 @@ if err != nil {
 Define interfaces for platform differences:
 
 ```go
-// Good: platform-agnostic
+// Good: platform-agnostic (core/scheduler/scheduler.go)
 type PlatformAdapter interface {
-    CreateJob(ctx context.Context, job *AgentJob) (string, error)
-    DeleteJob(ctx context.Context, jobID string) error
-    GetJobStatus(ctx context.Context, jobID string) (*JobStatus, error)
+    SpawnAgent(ctx context.Context, spec *agent.Spec) (string, error)
+    TerminateAgent(ctx context.Context, agentID string) error
+    WatchAgent(ctx context.Context, agentID string) (<-chan agent.Event, error)
+    AgentStatus(ctx context.Context, agentID string) (*agent.Event, error)
 }
-
-// Good: implementations
-type KubernetesAdapter struct { ... }
-func (ka *KubernetesAdapter) CreateJob(ctx context.Context, job *AgentJob) (string, error) { ... }
-
-type CloudFoundryAdapter struct { ... }
-func (ca *CloudFoundryAdapter) CreateJob(ctx context.Context, job *AgentJob) (string, error) { ... }
 ```
+
+`platform/k8s/adapter.go` and `platform/cf/adapter.go` implement it.
 
 ### Small, Focused Interfaces
 
 ```go
-// Good: specific responsibility
+// Good: specific responsibility (core/messaging/bus.go)
 type MessageBus interface {
-    Publish(ctx context.Context, topic string, message []byte) error
-    Subscribe(ctx context.Context, topic string) (<-chan []byte, error)
+    Publish(ctx context.Context, topic string, msg []byte) error
+    Subscribe(ctx context.Context, topic string, handler agent.MsgHandler) error
+    Close() error
 }
 
 // Bad: too many responsibilities
 type MessageBusAndStorage interface {
-    Publish(ctx context.Context, topic string, message []byte) error
-    Subscribe(ctx context.Context, topic string) (<-chan []byte, error)
+    Publish(ctx context.Context, topic string, msg []byte) error
+    Subscribe(ctx context.Context, topic string, handler agent.MsgHandler) error
+    Close() error
     Store(key string, value interface{}) error
     Retrieve(key string) (interface{}, error)
 }
@@ -404,67 +406,64 @@ go func() {
 
 ### Use Structured Logging
 
-Use `go-logr` for structured logs:
+Use `go-logr` for structured logs. In a reconciler, get the logger from the context; it already has the name and namespace of the object:
 
 ```go
-import "github.com/go-logr/logr"
+import "sigs.k8s.io/controller-runtime/pkg/log"
 
 // Good
-log := logr.FromContext(ctx)
-log.Info("job scheduled",
-    "jobID", job.ID,
-    "tenant", job.Tenant,
-    "platform", "kubernetes")
+logger := log.FromContext(ctx)
+logger.Info("job scheduled",
+    "tenant", job.Spec.TenantRef,
+    "agents", len(job.Status.AgentIDs))
 
-// Bad
-log.Println("Job scheduled: " + job.ID)  // No structure, hard to parse
-log.Printf("job=%s tenant=%s", job.ID, job.Tenant)  // Manual formatting
+// Bad: the standard library's log package
+log.Println("Job scheduled: " + job.Name)  // No structure, hard to parse
+log.Printf("job=%s tenant=%s", job.Name, job.Spec.TenantRef)  // Manual formatting
 ```
 
 ### Log Levels
 
 - **Info**: Important state changes (job created, scheduled, completed)
-- **Debug**: Detailed flow (reconciliation loops, validation steps)
-- **Warning**: Recoverable errors (retry attempt, transient failure)
+- **Debug**: Detailed flow (reconciliation loops, validation steps). In `logr` this is `V(1)`
 - **Error**: Significant failures (scheduling failed, platform unavailable)
 
+`logr` has no warning level. Log a recoverable error with `Info`.
+
 ```go
-log.Info("job submitted", "jobID", jobID)
-log.Debug("checking platform availability", "platform", platform)
-log.WithValues("attempt", attempt).Info("retrying job")
-log.Error(err, "failed to create platform job", "jobID", jobID)
+logger.Info("job submitted", "jobID", jobID)
+logger.V(1).Info("checking platform availability", "platform", platform)
+logger.WithValues("attempt", attempt).Info("retrying job")
+logger.Error(err, "failed to create platform job", "jobID", jobID)
 ```
 
 ## Linting
 
-### Enable All Linters
+### Run golangci-lint
 
-Run golangci-lint with all linters enabled:
+CI runs the latest golangci-lint with its default linters; the repository has no configuration for it:
 
 ```bash
 golangci-lint run ./...
 ```
 
+This leaves out the integration tests. To check them too, add `--build-tags integration`.
+
 ### Common Linting Issues
 
 **Unused variables:**
+Remove them. The compiler rejects unused local variables, and the linter reports unused package-level ones.
+
+**Unchecked errors:**
 ```go
 // Bad: linter complains
-var unused string
+f.Close()
 
-// Good: remove it
-// or use _ if truly unneeded
-_ = unused
+// Good: handle the error, or show that you ignore it on purpose
+_ = f.Close()
 ```
 
-**Long lines:**
-```bash
-# Run with line length check
-golangci-lint run ./... --deadline=5m
-```
-
-**Cyclomatic complexity:**
-Keep functions simple, under 10 lines of logic when possible.
+Long lines and complex functions aren't checked by a linter. Keep functions simple anyway.
 
 ## Dependency Management
 
@@ -562,7 +561,7 @@ Before committing:
 go fmt ./...
 
 # Imports
-goimports -r ./...
+goimports -w .
 
 # Vet
 go vet ./...

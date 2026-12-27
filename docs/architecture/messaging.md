@@ -1,374 +1,153 @@
 # Messaging: Inter-Agent Communication
 
-Muto provides a message bus abstraction that enables agents to communicate reliably. Agents publish and subscribe to topics, with messages routed by the message bus implementation (NATS, Kafka, or custom).
+Agents can coordinate by exchanging messages over a bus such as NATS or Kafka. You run the bus, and your agents connect to it. Muto's part is small: on Kubernetes, it passes each agent the topic name from its job.
+
+Muto itself publishes no messages, subscribes to none and connects to no bus.
 
 ## Messaging Architecture
 
 ```
-┌────────────────────────────────────────────────────────────┐
-│ Agent Job Execution                                        │
-│                                                            │
-│ Agent A          Message Bus         Agent B               │
-│  (Running)      (NATS/Kafka)          (Running)           │
-│    │                 │                   │                │
-│    ├─ Process  ┌─────┴─────┐  Listen ├──┘                │
-│    │  input    │ Topic:    │  for                          │
-│    │           │ tenant-a/ │  messages                     │
-│    └─────────► │ workflow  │ ─────┬──────────────┐        │
-│               │ /a-done   │      │               │        │
-│               └───────────┘      ▼               │        │
-│                               ┌────────────┐    │        │
-│                               │ Agent B    │    │        │
-│                               │ receives   │    │        │
-│                               │ notification    │        │
-│                               │ Starts     │    │        │
-│                               │ processing │    │        │
-│                               └──────┬─────┘    │        │
-│                                      │         │        │
-│                               Publishes──────────┘        │
-│                               results to topic           │
-│                               tenant-a/                  │
-│                               workflow/b-done            │
-└────────────────────────────────────────────────────────────┘
+┌──────────────────┐
+│ AgentJob         │
+│ messageBus.topic │
+└────────┬─────────┘
+         │ read by
+         ▼
+┌──────────────────┐
+│ Muto operator    │
+└────────┬─────────┘
+         │ sets MUTO_MESSAGEBUS_TOPIC
+         ▼
+┌──────────────────┐    publish     ┌─────────────┐   subscribe   ┌──────────────────┐
+│ Agent A          ├───────────────►│ Your bus    ├──────────────►│ Agent B          │
+│ (your image)     │                │ NATS, Kafka │               │ (your image)     │
+└──────────────────┘                └─────────────┘               └──────────────────┘
 ```
+
+The address and credentials of the bus aren't part of a job. Your agents need them from elsewhere, for example the address from their image and the credentials from a Secret they read at run time.
+
+Agents on CloudFoundry, and agents started through the MCP server, don't get the topic. See [What Agents Receive](../api-reference/message-api.md#what-agents-receive).
 
 ## MessageBus Interface
 
-All message bus implementations provide the following operations:
+`core/messaging` has a Go interface with a NATS and a Kafka backend. The operator and the MCP server don't use it, but an agent written in Go can:
 
-**Core Operations:**
-- **Publish** - Send a message to a topic
-- **Subscribe** - Register to receive messages from a topic (with callback handler)
-- **Unsubscribe** - Unregister from a topic
-- **HealthCheck** - Verify the message bus is operational
-- **Close** - Cleanly shut down the connection
+- **Publish** - Send bytes to a topic
+- **Subscribe** - Call a handler with the topic and bytes of each message
+- **Close** - End the subscriptions and the connection
 
-**Message Structure:**
-Each message contains:
-- **Topic** - The topic name (hierarchical, tenant-scoped)
-- **ID** - Unique message identifier (for deduplication)
-- **Timestamp** - When the message was published
-- **Tenant** - Tenant ID for isolation
-- **Headers** - Metadata key/value pairs
-- **Payload** - Message body (typically JSON-encoded)
+A message is only its topic and its bytes: the packages add no ID, timestamp, tenant or headers. Agents in other languages, or with other needs, use any client library for their bus.
+
+[Message Bus Setup](../configuration/message-bus-setup.md#using-mutos-go-packages-in-an-agent) has an example and the limits of each backend.
 
 ## Topic Naming Convention
 
-Topics are hierarchically scoped by tenant:
+Topics start with the tenant, with dots as separators:
 
 ```
-tenant-a/workflow/stage-complete
-├─ tenant-a: Tenant ID (first segment for isolation)
-├─ workflow: Domain/category
-└─ stage-complete: Specific event
+tenant.tenant-a.data-pipeline.extracted
+├─ tenant.tenant-a: Tenant
+├─ data-pipeline: Topic of the job
+└─ extracted: Added by the agent for a specific event
 ```
 
-Examples:
-```
-tenant-a/data-pipeline/extracted
-tenant-a/notifications/job-completed
-tenant-a/errors/extraction-failed
+Write the topic with its prefix in the job:
 
-tenant-b/models/training-done
-tenant-b/metrics/updated
+```yaml
+apiVersion: muto.io/v1alpha1
+kind: AgentJob
+metadata:
+  name: data-pipeline
+  namespace: tenant-a
+spec:
+  tenantRef: tenant-a
+  trigger:
+    type: manual
+  agents:
+    - role: extractor
+      image: registry.example.com/extractor:v1.0.0
+    - role: transformer
+      image: registry.example.com/transformer:v1.0.0
+  messageBus:
+    topic: tenant.tenant-a.data-pipeline
 ```
 
-**Isolation:** Muto enforces that tenants can only publish/subscribe to their own topics (`tenant-<id>/*`).
+**Isolation:** The prefix is a convention, not a boundary. Muto adds no prefix, doesn't check the topic, and doesn't see the messages. A job can name another tenant's topic, and any agent that can log in to the bus can use every topic that its credentials allow. If tenants must not read each other's messages, give each its own NATS account or server, or its own Kafka user with prefixed ACLs. Subject permissions alone don't isolate JetStream tenants within one NATS account; see [Message Bus Topic Isolation](../configuration/multi-tenant-setup.md#message-bus-topic-isolation).
 
 ## Message Format
 
-Messages use JSON for structure:
+The format is up to your agents. For example:
 
 ```json
 {
-  "jobId": "k8s-default-data-pipeline-0",
-  "jobName": "data-pipeline",
-  "tenant": "tenant-a",
-  "timestamp": "2026-09-03T10:30:45Z",
-  "eventType": "extraction-complete",
-  "data": {
-    "recordsProcessed": 1500,
-    "outputLocation": "s3://bucket/results/2026-09-03/extraction",
-    "duration": "1m23s",
-    "checksum": "abc123def456"
-  },
-  "metadata": {
-    "correlationId": "req-12345",
-    "sourceAgent": "extractor",
-    "nextAgent": "transformer"
-  }
+  "jobId": "data-pipeline",
+  "event": "extracted",
+  "outputLocation": "s3://bucket/data-pipeline/extracted.json",
+  "recordsProcessed": 1500
 }
 ```
 
-## NATS Implementation
+Keep messages small, and send references to large data instead of the data itself.
 
-NATS is the default message bus for simplicity and performance.
+## Choosing a Bus
 
-### Architecture
+The `messageBus.type` of a Tenant accepts `nats` and `kafka`, but nothing acts on either value, so it doesn't limit your choice.
 
-```
-Muto Operators (multiple replicas)
-    │
-    ├─ Agent Job Reconcilers
-    ├─ Message Publishing (to NATS)
-    │
-    ▼
-NATS Server Cluster
-├─ NATS-1 (Primary)
-├─ NATS-2 (Replica)
-└─ NATS-3 (Replica)
-    │
-    ├─ Topics scoped by tenant
-    ├─ Persistence: In-memory (or JetStream for persistence)
-    │
-    ▼
-Agent Containers
-├─ Agent A (subscribes to tenant-a/*)
-├─ Agent B (subscribes to tenant-a/workflow/*)
-└─ Agent C (subscribes to tenant-a/notifications/*)
-```
+| | NATS with JetStream | Kafka |
+|---|---|---|
+| Operation | Few moving parts, easy to operate | More infrastructure to manage |
+| Resources | Low | Higher CPU and memory use |
+| Storage | Messages are kept in a stream | Messages are kept in the topic |
+| Replay of old messages | Yes | Yes, by offset |
+| Tenant isolation | An account or server per tenant; subject permissions alone aren't enough | ACLs by topic prefix, for example `tenant.tenant-a.` with the final dot |
+| Suits | Coordination between agents | High volumes, or an existing Kafka |
 
-### Configuration
+Use JetStream rather than plain NATS: all agents of a job start together, and plain NATS drops messages that are published before the receiver has subscribed. With Kafka, read the topic from the beginning for the same reason. Muto's Go package for Kafka can't do that, because it reads only new messages from partition 0.
 
-```yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: muto-config
-  namespace: muto-system
-data:
-  messageBus: |
-    type: nats
-    nats:
-      servers:
-      - nats://nats-0.nats.muto-system.svc.cluster.local:4222
-      - nats://nats-1.nats.muto-system.svc.cluster.local:4222
-      - nats://nats-2.nats.muto-system.svc.cluster.local:4222
-      
-      # JetStream persistence (optional)
-      jetstream:
-        enabled: true
-        storage: file
-        maxBytes: 1073741824  # 1GB
-        maxAge: 604800s       # 7 days
-      
-      # Credentials (optional)
-      auth:
-        username: muto-user
-        passwordSecret: muto-nats-password
-```
+### Other Buses
 
-### Topic Subscription
+Agents can use any bus that their images support, such as RabbitMQ or a cloud provider's queue. Muto needs no setting or plugin for it.
 
-Agents subscribe to topics:
+### A2A
 
-### Advantages
-
-- **Simple**: Few moving parts, easy to operate
-- **Fast**: In-memory pub/sub with nanosecond latency
-- **Scalable**: Handles millions of messages per second
-- **Reliable**: Can enable JetStream for persistence and replay
-- **Multi-tenant**: Built-in topic hierarchy for isolation
-
-### Limitations
-
-- **In-memory**: Without JetStream, messages lost on server restart
-- **Single datacenter**: Not ideal for cross-region deployments
-- **Limited persistence**: JetStream requires significant resources
-
-## Kafka Implementation
-
-For enterprises requiring durable, replicated message storage.
-
-### Architecture
-
-```
-Muto Operators
-    │
-    ├─ Publish to Kafka Topics
-    │
-    ▼
-Kafka Cluster
-├─ Broker-1 (Leader for partitions 0,1)
-├─ Broker-2 (Leader for partitions 2,3)
-└─ Broker-3 (Leader for partitions 4,5)
-    │
-    ├─ Topics: tenant-a-workflow, tenant-a-events, etc.
-    ├─ Partitions: Distribute load
-    ├─ Replication: 3x (durability)
-    ├─ Retention: Configurable (days, bytes)
-    │
-    ▼
-Consumer Groups
-├─ Agent A subscribes to tenant-a topics
-├─ Agent B subscribes to tenant-a topics
-└─ Monitoring subscribes to all topics
-```
-
-### Configuration
-
-```yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: muto-config
-data:
-  messageBus: |
-    type: kafka
-    kafka:
-      brokers:
-      - kafka-0.kafka.muto-system.svc.cluster.local:9092
-      - kafka-1.kafka.muto-system.svc.cluster.local:9092
-      - kafka-2.kafka.muto-system.svc.cluster.local:9092
-      
-      # Consumer group for Muto operator
-      consumerGroup: muto-operator
-      
-      # Topic configuration
-      topicConfig:
-        partitions: 3
-        replicationFactor: 3
-        retention:
-          ms: 604800000  # 7 days
-          bytes: 1073741824  # 1GB
-      
-      # SASL/SCRAM authentication (optional)
-      auth:
-        saslMechanism: SCRAM-SHA-512
-        username: muto-user
-        passwordSecret: muto-kafka-password
-      
-      # TLS (optional)
-      tls:
-        enabled: true
-        caSecret: muto-kafka-ca
-        certSecret: muto-kafka-cert
-```
-
-### Multi-Tenancy with Kafka
-
-Topics are prefixed by tenant ID:
-
-```
-Kafka Cluster Topics:
-├─ tenant-a-workflow (partition 0,1,2)
-├─ tenant-a-events (partition 0,1,2)
-├─ tenant-a-notifications (partition 0,1,2)
-├─ tenant-b-workflow (partition 0,1,2)
-├─ tenant-b-events (partition 0,1,2)
-└─ muto-internal (for operator events)
-
-Consumer Groups:
-├─ agent-tenant-a (reads tenant-a-* topics)
-├─ agent-tenant-b (reads tenant-b-* topics)
-└─ muto-monitoring (reads all topics)
-```
-
-### Advantages
-
-- **Durable**: Messages persisted to disk, survive restarts
-- **Replicated**: Multiple brokers ensure high availability
-- **Partitioned**: Distribute load across brokers
-- **Replay**: Consume old messages by offset
-- **Enterprise-ready**: Many organizations already use Kafka
-
-### Limitations
-
-- **Complex**: More infrastructure to manage
-- **Resources**: Requires more CPU/memory than NATS
-- **Operations**: Broker failover, rebalancing require expertise
-
-## Custom Message Bus Implementation
-
-You can implement custom message buses for specific needs:
-
-Examples:
-- **Google Cloud Pub/Sub**: Publish to GCP Pub/Sub topics
-- **AWS SQS/SNS**: Route messages through SQS/SNS
-- **Webhook**: Forward messages to HTTP webhooks
-- **Database**: Store messages in PostgreSQL with LISTEN/NOTIFY
-- **RabbitMQ**: Use RabbitMQ for advanced routing
+A Tenant with `messageBus.type: a2a` is different: its agents get the address of a gateway and a token instead of connecting to a broker. You have to provide both. See [A2A tenants](../api-reference/crd-types.md#a2a-tenants).
 
 ## Message Lifecycle
 
-### Publishing
-
 ```
-Agent publishes message
-    │
-    ├─ Validate tenant scoping (message topic contains tenant ID)
-    ├─ Add metadata (timestamp, message ID, correlation ID)
-    ├─ Serialize to JSON
+Agent A publishes a message
     │
     ▼
-MessageBus.Publish()
+The bus checks Agent A's credentials (if you set them up)
     │
-    ├─ Route to correct broker
-    ├─ Write to durable storage (if enabled)
-    ├─ Notify subscribers
+    ├─ Stores the message (JetStream, Kafka)
     │
     ▼
-Subscribers receive message
-```
-
-### Subscription and Consumption
-
-```
-Agent subscribes to topic
+Agent B receives it, now or when it subscribes
     │
-    ├─ Verify tenant scoping (can only subscribe to tenant-a/*)
-    ├─ Register callback with message bus
+    ├─ Processes the message
+    ├─ Acknowledges it
     │
     ▼
-Message published to topic
-    │
-    ├─ MessageBus identifies subscribers
-    ├─ Calls callback function for each subscriber
-    │
-    ▼
-Callback processes message
-    │
-    ├─ If succeeds: Message considered consumed
-    ├─ If fails: Retry (with backoff, if supported)
-    │ If max retries exceeded: Move to dead-letter queue (if enabled)
+Agent B exits when it has nothing left to do
 ```
 
-## Guarantees and Tradeoffs
+What happens when an agent fails depends on the bus and on the agent:
 
-### Delivery Guarantees
-
-| Feature | NATS | Kafka | Custom |
-|---------|------|-------|--------|
-| At-most-once | ✓ | ✓ | Configurable |
-| At-least-once | ✓ (w/JetStream) | ✓ | Configurable |
-| Exactly-once | ✗ | ✗ | Possible w/idempotency |
-| Message ordering | ✓ | ✓ (per partition) | Configurable |
-| Message durability | ✗ (✓ w/JetStream) | ✓ | Configurable |
-
-### Performance Characteristics
-
-```
-Latency (median, p99):
-NATS:  1ms, 5ms
-Kafka: 5ms, 50ms
-
-Throughput:
-NATS:  1M+ msg/sec
-Kafka: 100k-1M msg/sec (depends on replication)
-
-Storage per message:
-NATS:  ~100 bytes (in-memory)
-Kafka: ~500 bytes (persisted)
-```
+- **Delivery**: Expect a message more than once, for example when an agent fails before it acknowledges. Make the processing repeatable
+- **Ordering**: Kafka keeps the order within a partition, and JetStream within a stream. Redeliveries can break it
+- **Failed senders**: Muto doesn't tell the other agents when one fails. Put a time limit on waiting, or the job stays `Running` forever
+- **Dead letters**: Muto has no dead-letter queue. Use the features of your bus
 
 ## Monitoring Message Bus Health
 
-Muto doesn't export message bus metrics yet (publish/receive counts, latency, bus health). Until then, use the monitoring built into your bus: the NATS server monitoring endpoint (`:8222/varz`, `/connz`) or Kafka consumer-group lag.
+Muto has no message bus metrics. Use the monitoring built into your bus: the NATS server monitoring endpoint (`:8222/varz`, `/connz`) or Kafka consumer-group lag.
 
 ---
 
 ## Next Steps
 
-- **[Security Model](./security-model.md)** - How multi-tenancy is enforced on message topics
-- **[Platform Design](./platform-design.md)** - How agents are deployed
+- **[Message Bus Setup](../configuration/message-bus-setup.md)** - Run a bus and connect agents to it
+- **[Message-Driven Coordination](../usage/multi-agent-patterns.md#pattern-5-message-driven-coordination)** - A working example
+- **[Security Model](./security-model.md)** - What separates tenants, and what doesn't
 - **[Concepts (Message Bus)](../getting-started/concepts.md#message-bus)** - Return to concepts

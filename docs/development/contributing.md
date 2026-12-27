@@ -83,17 +83,15 @@ Fixes #123
 
 Good:
 ```
-feat(scheduler): add priority queue support
+fix(scheduler): stop watching agents of cancelled jobs
 
-Implement a priority queue for agent job scheduling to allow
-high-priority jobs to be scheduled before lower-priority ones.
+Cancel terminated the agents but left their watch goroutines
+running until the process exited.
 
-- Add PriorityQueue type in core/scheduler
-- Update DefaultScheduler.Schedule() to use priority queue
-- Add unit tests for priority ordering
-- Update configuration docs with SCHEDULER_PRIORITY_ENABLED
+- Cancel the watch context in DefaultScheduler.Cancel()
+- Add a unit test that checks the context
 
-Fixes #42
+Fixes #123
 ```
 
 Bad:
@@ -153,9 +151,9 @@ Your PR must meet these criteria to be merged:
 ### Documentation
 
 - **Code comments**: Exported functions have godoc comments
-- **User docs**: Update [docs/](../docs) if behavior changes
+- **User docs**: Update [docs/](https://github.com/muto-io/muto/tree/main/docs) if behavior changes
 - **Examples**: Add code examples for new features
-- **README**: Update [README.md](../../README.md) if relevant
+- **README**: Update [README.md](https://github.com/muto-io/muto/blob/main/README.md) if relevant
 
 ### Review Checklist
 
@@ -176,26 +174,14 @@ Before requesting review, verify:
 **Unit Tests** (fast, in-process):
 - Test individual functions and types
 - Mock external dependencies
-- File: `*_test.go` in same package
-- Framework: Go `testing` package + Ginkgo/Gomega
+- File: `*_test.go` next to the code
+- Framework: Go `testing` package
 
 **Integration Tests** (slow, external services):
 - Test components working together
-- Use real Kubernetes/CloudFoundry
-- File: `test/integration/*/`
+- Use real Kubernetes, and a mock or real CloudFoundry
+- File: `test/integration/*/`, with the build tag `integration`
 - Framework: Ginkgo/Gomega + testcontainers
-
-**Test Organization:**
-```go
-// In core/scheduler/scheduler_test.go
-var _ = Describe("Scheduler", func() {
-    Describe("Schedule", func() {
-        It("assigns job to available platform", func() {
-            // test code
-        })
-    })
-})
-```
 
 See [Testing Strategy](./testing-strategy.md) for details.
 
@@ -206,17 +192,9 @@ See [:octicons-book-24: **Code Style Guide**](./style.md#comments) for detailed 
 **Exported functions** must have godoc comments:
 
 ```go
-// Schedule assigns an agent job to a platform for execution.
-// It validates tenant isolation and resource constraints before scheduling.
-//
-// Parameters:
-//   - ctx: context for cancellation and deadlines
-//   - job: the agent job to schedule (must be non-nil)
-//
-// Returns:
-//   - jobID: unique identifier for the scheduled job
-//   - err: error if scheduling fails (e.g., insufficient resources)
-func (s *DefaultScheduler) Schedule(ctx context.Context, job *AgentJob) (string, error) {
+// Schedule starts one agent for each role of the job and watches them.
+// It returns an error if an agent can't be started or the job ID is in use.
+func (s *DefaultScheduler) Schedule(ctx context.Context, job *agent.Job) error {
     // implementation
 }
 ```
@@ -247,8 +225,9 @@ See [:octicons-book-24: **Code Style Guide**](./style.md#project-layout) for com
 ```go
 // MessageBus defines the interface for inter-agent communication
 type MessageBus interface {
-    Publish(ctx context.Context, topic string, message []byte) error
-    Subscribe(ctx context.Context, topic string) (<-chan []byte, error)
+    Publish(ctx context.Context, topic string, msg []byte) error
+    Subscribe(ctx context.Context, topic string, handler agent.MsgHandler) error
+    Close() error
 }
 ```
 
@@ -275,10 +254,11 @@ type MessageBus interface {
 ### Documentation
 
 1. Edit the relevant markdown file in `docs/`
-2. Preview with your static site generator
-3. Commit: `docs: description of changes`
+2. Check the manifests and commands in it: `go test ./test/docs`
+3. Preview the site with [MkDocs](https://www.mkdocs.org/): `mkdocs serve`
+4. Commit: `docs: description of changes`
 
-No formal review required for documentation-only PRs.
+Documentation has [code owners](https://github.com/muto-io/muto/blob/main/.github/CODEOWNERS) too, who review these PRs.
 
 ## Building Locally
 
@@ -304,9 +284,9 @@ golangci-lint run ./...
 
 ### Tests fail locally but pass in CI
 
-1. Ensure Go version matches (1.26+)
-2. Clear module cache: `go clean -modcache && go mod tidy`
-3. Run the exact test CI runs: `go test ./test/integration/... -timeout 20m`
+1. Ensure Go version matches (1.27+)
+2. Check the downloaded modules: `go mod verify`
+3. Run the integration tests with their build tag: `go test -tags integration ./test/integration/... -timeout 20m`
 4. Check for environment-specific issues (permissions, ports, disk space)
 
 ### "go mod tidy" shows errors
@@ -326,7 +306,7 @@ go mod tidy
 
 Install golangci-lint:
 ```bash
-go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 ```
 
 Run and fix:
@@ -343,14 +323,14 @@ golangci-lint run ./... --fix
 
 ## Getting Help
 
-- **Questions?** Open a GitHub discussion
+- **Questions?** Open a GitHub issue
 - **Bug reports?** Open a GitHub issue with:
   - Go version (`go version`)
   - OS and Docker version
   - Steps to reproduce
   - Expected vs. actual behavior
 - **Need guidance?** Ask in an issue or PR comment
-- **Security issue?** Email maintainers privately
+- **Security issue?** Don't describe it in public. Open an issue that only asks the maintainers for a private contact
 
 ## Recognition
 
@@ -366,6 +346,6 @@ Thank you for helping make Muto better!
 ## Maintainers
 
 Current maintainers:
-- @muto-io/core-team
+- `@muto-io/maintainers`
 
 ---

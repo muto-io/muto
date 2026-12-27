@@ -1,65 +1,83 @@
 # Multi-Agent Orchestration Patterns
 
-Master common patterns for coordinating multiple agents to build complex workflows.
+Common patterns for coordinating multiple agents to build complex workflows.
 
 ## Overview
 
-Multi-agent workflows coordinate multiple agents to accomplish complex tasks. Muto supports several orchestration patterns, each suited for different use cases. This guide covers the patterns and shows how to implement them.
+Muto starts all agents of an `AgentJob` together and records when each has finished. It doesn't order agents, pass results between them, or send messages. That leaves two ways to build a workflow:
+
+- **Several jobs, submitted in order.** A script submits a job, waits for it, and submits the next. This suits steps that depend on each other's results.
+- **One job whose agents coordinate themselves.** The agents exchange messages, which your images send and receive, over a message bus that you run.
+
+Agents don't share a filesystem, so in both cases they exchange data through storage they can all reach, such as object storage or a database.
+
+The examples use a Tenant `tenant-a` with the namespace `tenant-a`; see [Creating a Simple Agent Job](./scheduling-agent-jobs.md#creating-a-simple-agent-job). The images are placeholders for your own.
 
 ## Pattern 1: Sequential Execution
 
-Run agents one after another, each depending on the previous one's output.
+Run agents one after another, each using the previous one's output.
 
 ```
-Agent A → Agent B → Agent C → Done
-  ↓        ↓        ↓
-Output 1   Input: Output 1   Input: Output 2
-           Output 2         Output 3
+Job extract → Job transform → Job aggregate → Done
+     ↓             ↓                ↓
+  Output 1    Input: Output 1  Input: Output 2
+              Output 2         Output 3
 ```
-
-Use sequential when:
-- Later stages depend on earlier results
-- Must process data in order
-- Reducing parallelism for resource constraints
 
 ### Sequential Execution Example
 
+Write one manifest per step, with a placeholder `RUN_ID` in the name so that each run creates new jobs. This is `extract.yaml`; `transform.yaml` and `aggregate.yaml` differ in the name, role and image:
+
 ```yaml
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
-  name: sequential-pipeline
+  name: extract-RUN_ID
+  namespace: tenant-a
+  labels:
+    run: run-RUN_ID
 spec:
-  tenant: default
+  tenantRef: tenant-a
+  trigger:
+    type: manual
   agents:
-    # Stage 1: Extract data
-    - name: extractor
-      image: myorg/extractor:v1
-      env:
-        - name: OUTPUT_FILE
-          value: /tmp/extracted.json
-    
-    # Stage 2: Process extracted data
-    - name: processor
-      image: myorg/processor:v1
-      dependsOn:
-        - extractor          # Wait for extractor to complete
-      env:
-        - name: INPUT_FILE
-          value: /tmp/extracted.json
-        - name: OUTPUT_FILE
-          value: /tmp/processed.json
-    
-    # Stage 3: Aggregate results
-    - name: aggregator
-      image: myorg/aggregator:v1
-      dependsOn:
-        - processor          # Wait for processor to complete
-      env:
-        - name: INPUT_FILE
-          value: /tmp/processed.json
-        - name: OUTPUT_FILE
-          value: s3://bucket/final-result.json
+    - role: extractor
+      image: registry.example.com/extractor:v1.0.0
+  ttlAfterCompletion: 86400
+```
+
+This script submits them in order, and stops when a job doesn't succeed:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+run=$(date +%Y%m%d%H%M%S)
+
+# Submit <step>.yaml and wait until the job has finished
+run_job() {
+  local job="$1-$run" phase
+  sed "s/RUN_ID/$run/g" "$1.yaml" | kubectl create -f -
+  kubectl wait "agentjob/$job" -n tenant-a \
+    --for=jsonpath='{.status.completedAt}' --timeout=1h
+  phase=$(kubectl get agentjob "$job" -n tenant-a -o jsonpath='{.status.phase}')
+  echo "$job: $phase"
+  [ "$phase" = Succeeded ]
+}
+
+run_job extract
+run_job transform
+run_job aggregate
+```
+
+The script waits for `completedAt` because it is set for failed jobs too; waiting for the phase `Succeeded` would sit out the whole timeout after a failure. Waiting for a field without giving a value needs a recent `kubectl`, such as 1.31. If the wait times out, the job itself keeps running until you delete it.
+
+Each agent gets its job's name in `MUTO_JOB_ID`. The part after the last hyphen is the run ID, which the steps can use to find each other's data:
+
+```sh
+run="${MUTO_JOB_ID##*-}"
+input="s3://my-bucket/$run/extracted.json"
+output="s3://my-bucket/$run/transformed.json"
 ```
 
 ### When to Use
@@ -67,21 +85,17 @@ spec:
 - Data transformation pipelines
 - Multi-stage processing workflows
 - Where each stage significantly reduces data volume
-- Waterfall-style processes
 
 ### Advantages
 
 - Simple to reason about
-- Easy to debug (clear stage boundaries)
-- Natural for sequential algorithms
-- Clear dependencies
+- Easy to debug: each step has its own job, status and logs
+- After a failure you can repeat one step by hand, with the same run ID, without the steps before it. Save its logs and delete the failed job first, because the new one has the same name
 
 ### Disadvantages
 
 - Slow (no parallelism)
-- Early stage failures block everything
-- Inefficient resource utilization
-- Cannot run independent work in parallel
+- Something outside Muto has to run the script until the last step
 
 ---
 
@@ -92,86 +106,54 @@ Run multiple agents concurrently, each processing independently.
 ```
         ┌─ Agent A ─┐
         │           │
- Input ─┤─ Agent B ─├─ Aggregator ─► Output
+ Start ─┤─ Agent B ─├─ Job finished
         │           │
         └─ Agent C ─┘
 ```
 
-Use parallel when:
-- Agents work independently
-- Same input -> different processing -> combine results
-- Can utilize multiple cores/nodes
-
 ### Parallel Execution Example
 
+This is what a job with several agents does. Use a role for each kind of work, and `maxReplicas` to start several agents of a kind:
+
 ```yaml
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
   name: parallel-processing
+  namespace: tenant-a
 spec:
-  tenant: default
-  parallelism: 3          # Run up to 3 agents in parallel
+  tenantRef: tenant-a
+  trigger:
+    type: manual
   agents:
-    # These three agents run simultaneously
-    - name: processor-1
-      image: myorg/processor:v1
-      env:
-        - name: WORKER_ID
-          value: "1"
-        - name: OUTPUT_FILE
-          value: /tmp/result-1.json
-    
-    - name: processor-2
-      image: myorg/processor:v1
-      env:
-        - name: WORKER_ID
-          value: "2"
-        - name: OUTPUT_FILE
-          value: /tmp/result-2.json
-    
-    - name: processor-3
-      image: myorg/processor:v1
-      env:
-        - name: WORKER_ID
-          value: "3"
-        - name: OUTPUT_FILE
-          value: /tmp/result-3.json
-    
-    # This runs after all three complete
-    - name: aggregator
-      image: myorg/aggregator:v1
-      dependsOn:
-        - processor-1
-        - processor-2
-        - processor-3
-      env:
-        - name: INPUT_FILES
-          value: "/tmp/result-1.json,/tmp/result-2.json,/tmp/result-3.json"
-        - name: OUTPUT_FILE
-          value: /tmp/aggregated.json
+    - role: news-scanner
+      image: registry.example.com/news-scanner:v1.0.0
+    - role: price-scanner
+      image: registry.example.com/price-scanner:v1.0.0
+    - role: checker
+      image: registry.example.com/checker:v1.0.0
+      maxReplicas: 3
 ```
+
+This starts five Pods. The job is `Succeeded` when all five have exited with code 0, and `Failed` when all have finished and at least one failed.
+
+To combine the results, submit another job afterwards, as in [pattern 3](#pattern-3-fan-out-fan-in).
 
 ### When to Use
 
-- Independent data processing (splits)
-- Embarrassingly parallel problems
+- Independent data processing
 - Multiple API calls to combine
 - Load testing and stress testing
 
 ### Advantages
 
 - Fast (full parallelism)
-- Scales with cluster size
-- Good resource utilization
-- Efficient for I/O-bound work
+- One resource to submit, follow and delete
 
 ### Disadvantages
 
-- More complex coordination
-- Harder to debug across parallel paths
-- Potential race conditions with shared storage
-- Requires synchronization points
+- One failed agent makes the whole job `Failed`, and you can't repeat only that agent
+- The job takes as long as its slowest agent
 
 ---
 
@@ -180,130 +162,76 @@ spec:
 Distribute work across many agents, then consolidate results.
 
 ```
-       Input
-         │
-         ▼
-   ┌─ Distributor ─┐
-   │               │
-   ▼               ▼
- Worker-1    Worker-2
-   ▼               ▼
- Result-1    Result-2  (repeats for N workers)
-   │               │
-   └────┬──────────┘
-        ▼
-   Consolidator
-        ▼
-      Output
+      Job split
+          │
+          ▼
+┌──── Job process ────┐
+│ worker-0 … worker-9 │
+└─────────┬───────────┘
+          ▼
+   Job consolidate
 ```
-
-Use fan-out/fan-in when:
-- Need to process large datasets in chunks
-- Distribute compute-intensive work
-- Need horizontal scaling
-- Batch processing with many independent units
 
 ### Fan-Out/Fan-In Example
 
+Three jobs in order, where the middle one has many agents. The first writes the input as 10 chunks to storage. This is the second, `process.yaml`:
+
 ```yaml
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
-  name: fan-out-fan-in
+  name: process-RUN_ID
+  namespace: tenant-a
+  labels:
+    run: run-RUN_ID
 spec:
-  tenant: default
+  tenantRef: tenant-a
+  trigger:
+    type: manual
   agents:
-    # Distributor: split work into chunks
-    - name: distributor
-      image: myorg/distributor:v1
-      env:
-        - name: INPUT_DATA
-          value: s3://bucket/large-dataset.csv
-        - name: CHUNK_COUNT
-          value: "10"
-        - name: CHUNK_DIR
-          value: /tmp/chunks
-    
-    # Fan-out: 10 workers process chunks in parallel
-    - name: worker-0
-      image: myorg/worker:v1
-      dependsOn:
-        - distributor
-      env:
-        - name: CHUNK_ID
-          value: "0"
-        - name: INPUT_FILE
-          value: /tmp/chunks/chunk-0.csv
-        - name: OUTPUT_FILE
-          value: /tmp/results/result-0.json
-    
-    - name: worker-1
-      image: myorg/worker:v1
-      dependsOn:
-        - distributor
-      env:
-        - name: CHUNK_ID
-          value: "1"
-        - name: INPUT_FILE
-          value: /tmp/chunks/chunk-1.csv
-        - name: OUTPUT_FILE
-          value: /tmp/results/result-1.json
-    
-    # ... repeat for worker-2 through worker-9 ...
-    
-    - name: worker-9
-      image: myorg/worker:v1
-      dependsOn:
-        - distributor
-      env:
-        - name: CHUNK_ID
-          value: "9"
-        - name: INPUT_FILE
-          value: /tmp/chunks/chunk-9.csv
-        - name: OUTPUT_FILE
-          value: /tmp/results/result-9.json
-    
-    # Fan-in: consolidate all results
-    - name: consolidator
-      image: myorg/consolidator:v1
-      dependsOn:
-        - worker-0
-        - worker-1
-        - worker-2
-        - worker-3
-        - worker-4
-        - worker-5
-        - worker-6
-        - worker-7
-        - worker-8
-        - worker-9
-      env:
-        - name: RESULTS_DIR
-          value: /tmp/results
-        - name: OUTPUT_FILE
-          value: s3://bucket/final-result.json
+    - role: worker
+      image: registry.example.com/worker:v1.0.0
+      maxReplicas: 10
+  ttlAfterCompletion: 86400
 ```
+
+Its Pods are named `process-<run>-worker-0` to `process-<run>-worker-9`. The Pod name is also the hostname, so each worker can work out which chunk is its own. In the worker image:
+
+```sh
+#!/bin/sh
+set -e
+run="${MUTO_JOB_ID##*-}"
+index="${HOSTNAME##*-}"
+exec /app/process-chunk \
+  --input "s3://my-bucket/$run/chunks/$index.csv" \
+  --output "s3://my-bucket/$run/results/$index.json"
+```
+
+Submit the jobs with the `run_job` function from [pattern 1](#sequential-execution-example), and manifests `split.yaml` and `consolidate.yaml` for the other two:
+
+```bash
+run_job split
+run_job process
+run_job consolidate
+```
+
+A worker isn't told how many workers there are, so the number of chunks has to match `maxReplicas`. The Pod name must have at most 63 characters, or the hostname loses the index.
 
 ### When to Use
 
 - Large-scale data processing
 - Map-reduce style workflows
-- Batch processing jobs
-- Embarrassingly parallel compute
+- Batch processing with many independent units
 
 ### Advantages
 
 - Scales to many workers
-- Natural for distributed computing
-- Can handle very large datasets
-- Efficient use of cluster resources
+- Results are only consolidated when every worker succeeded
 
 ### Disadvantages
 
-- Requires careful chunking logic
-- Complex dependency management
-- Harder to reason about overall flow
-- Requires shared storage or message coordination
+- Requires careful chunking logic: the largest chunk decides how long the step takes
+- After a failed worker, the whole step has to run again
 
 ---
 
@@ -312,414 +240,225 @@ spec:
 Run different agents based on conditions.
 
 ```
-       Input
-         │
-         ▼
-    Decision Point
-       /  |  \
-      /   |   \
-    ▼    ▼     ▼
-  Path-A Path-B Path-C
-    │     │     │
-    └─────┬─────┘
+     Job analyze
+          │
           ▼
-       Output
+  Script reads result
+      /       \
+     ▼         ▼
+Job large   Job small
 ```
-
-Use conditional when:
-- Different workflows based on input conditions
-- A/B testing different approaches
-- Error recovery paths
-- Multiple possible outcomes
 
 ### Conditional Execution Example
 
-Muto handles conditions through agent environment variables and exit codes:
+Muto has no conditions, and a job's status only says whether its agents succeeded. Let the first agent print its decision as the last line of its output, and let the script choose the next job:
 
-```yaml
-apiVersion: muto.io/v1
-kind: AgentJob
-metadata:
-  name: conditional-workflow
-spec:
-  tenant: default
-  agents:
-    # Analyze input and set decision variable
-    - name: analyzer
-      image: myorg/analyzer:v1
-      env:
-        - name: INPUT_FILE
-          value: /tmp/input.json
-        - name: DECISION_FILE
-          value: /tmp/decision.txt
-      command:
-        - /bin/sh
-        - -c
-        - |
-          # Simple example: decide based on file size
-          SIZE=$(stat -f%z /tmp/input.json 2>/dev/null || stat -c%s /tmp/input.json)
-          if [ $SIZE -gt 1000000 ]; then
-            echo "large" > /tmp/decision.txt
-          else
-            echo "small" > /tmp/decision.txt
-          fi
-    
-    # Path A: process large files
-    - name: large-processor
-      image: myorg/large-processor:v1
-      dependsOn:
-        - analyzer
-      env:
-        - name: INPUT_FILE
-          value: /tmp/input.json
-        - name: OUTPUT_FILE
-          value: /tmp/result-large.json
-      command:
-        - /bin/sh
-        - -c
-        - |
-          DECISION=$(cat /tmp/decision.txt)
-          if [ "$DECISION" = "large" ]; then
-            /app/process-large.sh
-          else
-            exit 0  # Skip if not large
-          fi
-    
-    # Path B: process small files
-    - name: small-processor
-      image: myorg/small-processor:v1
-      dependsOn:
-        - analyzer
-      env:
-        - name: INPUT_FILE
-          value: /tmp/input.json
-        - name: OUTPUT_FILE
-          value: /tmp/result-small.json
-      command:
-        - /bin/sh
-        - -c
-        - |
-          DECISION=$(cat /tmp/decision.txt)
-          if [ "$DECISION" = "small" ]; then
-            /app/process-small.sh
-          else
-            exit 0  # Skip if not small
-          fi
-    
-    # Consolidate results
-    - name: finalizer
-      image: myorg/finalizer:v1
-      dependsOn:
-        - large-processor
-        - small-processor
-      env:
-        - name: RESULT_LARGE
-          value: /tmp/result-large.json
-        - name: RESULT_SMALL
-          value: /tmp/result-small.json
-        - name: OUTPUT_FILE
-          value: s3://bucket/final.json
+```bash
+# Uses run_job from pattern 1. The agent in analyze.yaml has the role
+# "analyzer", so its Pod is named analyze-<run>-analyzer.
+run_job analyze
+decision=$(kubectl logs -n tenant-a "analyze-$run-analyzer" --tail=1)
+
+case "$decision" in
+  large) run_job process-large ;;
+  small) run_job process-small ;;
+  *) echo "unexpected decision: $decision" >&2; exit 1 ;;
+esac
 ```
+
+The log is there until the job is deleted, so don't give `analyze.yaml` a very short `ttlAfterCompletion`.
+
+The same works for a fallback when a job fails:
+
+```bash
+run_job process-fast || run_job process-thorough
+```
+
+The fallback also starts when `run_job` gives up waiting after its timeout. The first job is then still running beside it, so limit the run time in its agents to less than that timeout.
 
 ### When to Use
 
 - Different processing based on data characteristics
 - Error recovery with fallback paths
-- A/B testing different algorithms
-- Adaptive workflows
 
 ### Advantages
 
-- Flexible execution paths
-- Can optimize for different scenarios
-- Natural error recovery
-- Reduces wasted computation
+- Only the agents that are needed are started
+- The decision is visible in the script and the log
 
 ### Disadvantages
 
-- More complex job definitions
 - Harder to test all paths
-- Potential for inconsistent results
-- Requires careful state management
+- The script and the agent have to agree on the possible decisions
 
 ---
 
 ## Pattern 5: Message-Driven Coordination
 
-Agents coordinate via message bus rather than dependencies.
+Agents of one job coordinate via a message bus.
 
 ```
-Agent A                    Message Bus                Agent B
-  │                             │
-  ├─ Process data ─────────────►│
-  │                       (topic: a/complete)
-  │                             │
-  │                             ├─► Subscribe to a/complete
-  │                             │
-  │                             ├─► Process & publish to b/complete
-  │                             │
-  │◄──────────────── (topic: b/complete)
-  │
-  └─ Aggregate results
+Producer                 Message Bus                Processor
+  │                           │                         │
+  ├─ extract data             │◄── wait for "extracted" ┤
+  ├─ publish "extracted" ────►│                         │
+  │                           ├────────────────────────►│
+  └─ exit                     │                         ├─ process data
+                              │                         └─ exit
 ```
-
-Use message-driven when:
-- Agents are long-lived services (not batch jobs)
-- Need loose coupling between agents
-- Event-driven architectures
-- Agents don't have fixed end time
 
 ### Message-Driven Example
 
+You run the message bus yourself; Muto doesn't deploy one or connect to it. Agents get the topic in `MUTO_MESSAGEBUS_TOPIC`, but not the address or credentials, so build those into the image or let the agent look them up.
+
 ```yaml
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
   name: message-driven-workflow
+  namespace: tenant-a
 spec:
-  tenant: acme-corp
+  tenantRef: tenant-a
+  trigger:
+    type: manual
   agents:
-    # Data producer: generates data and publishes
-    - name: data-producer
-      image: myorg/producer:v1
-      timeout: 10m
-      env:
-        - name: MESSAGE_BUS_URL
-          value: "nats://nats-cluster:4222"
-        - name: PUBLISH_TOPIC
-          value: "acme-corp/data-pipeline/extract-complete"
-        - name: DATA_SOURCE
-          value: "s3://bucket/input"
-      command:
-        - /bin/sh
-        - -c
-        - |
-          # Generate data
-          /app/extract-data.sh
-          # Publish completion message
-          echo '{"status":"complete","outputPath":"s3://bucket/extracted"}' | \
-            nats pub acme-corp/data-pipeline/extract-complete
-    
-    # Data processor: listens for producer completion
-    - name: data-processor
-      image: myorg/processor:v1
-      timeout: 20m
-      env:
-        - name: MESSAGE_BUS_URL
-          value: "nats://nats-cluster:4222"
-        - name: SUBSCRIBE_TOPIC
-          value: "acme-corp/data-pipeline/extract-complete"
-        - name: PUBLISH_TOPIC
-          value: "acme-corp/data-pipeline/process-complete"
-      command:
-        - /bin/sh
-        - -c
-        - |
-          # Subscribe and wait for message
-          nats sub acme-corp/data-pipeline/extract-complete &
-          SUBSCRIBER_PID=$!
-          
-          # Wait for message (with timeout)
-          for i in {1..120}; do
-            if [ -f /tmp/message-received ]; then
-              break
-            fi
-            sleep 1
-          done
-          
-          # Process data
-          /app/process-data.sh
-          
-          # Publish completion
-          echo '{"status":"complete","outputPath":"s3://bucket/processed"}' | \
-            nats pub acme-corp/data-pipeline/process-complete
-    
-    # Aggregator: listens for processor completion
-    - name: aggregator
-      image: myorg/aggregator:v1
-      timeout: 15m
-      env:
-        - name: MESSAGE_BUS_URL
-          value: "nats://nats-cluster:4222"
-        - name: SUBSCRIBE_TOPIC
-          value: "acme-corp/data-pipeline/process-complete"
-      command:
-        - /bin/sh
-        - -c
-        - |
-          # Subscribe and wait
-          nats sub acme-corp/data-pipeline/process-complete &
-          
-          # Wait for message
-          for i in {1..120}; do
-            if [ -f /tmp/message-received ]; then
-              break
-            fi
-            sleep 1
-          done
-          
-          # Aggregate results
-          /app/aggregate.sh
+    - role: producer
+      image: registry.example.com/producer:v1.0.0
+    - role: processor
+      image: registry.example.com/processor:v1.0.0
+  messageBus:
+    topic: tenant.tenant-a.data-pipeline
 ```
+
+Muto passes the topic on unchanged. Starting it with `tenant.<tenant>.` is a convention that keeps tenants apart; nothing enforces it.
+
+This example uses NATS and its [`nats` command](https://github.com/nats-io/natscli). The agents start at the same time, and the producer may publish before the processor listens. Use a JetStream stream, which keeps the messages, and create it and its consumer before the first job:
+
+```bash
+nats stream add data-pipeline --subjects "tenant.tenant-a.data-pipeline.>" \
+  --storage file --max-age 24h --defaults
+nats consumer add data-pipeline processor \
+  --filter "tenant.tenant-a.data-pipeline.extracted" --pull --defaults
+```
+
+The entrypoint of the producer image. The `nats` command reads the server address from `NATS_URL`:
+
+```sh
+#!/bin/sh
+set -e
+export NATS_URL="nats://nats.messaging:4222"
+output="s3://my-bucket/$MUTO_JOB_ID/extracted.json"
+
+/app/extract --output "$output"
+nats pub --jetstream "$MUTO_MESSAGEBUS_TOPIC.extracted" "$output"
+```
+
+The entrypoint of the processor image:
+
+```sh
+#!/bin/sh
+set -e
+export NATS_URL="nats://nats.messaging:4222"
+
+# Wait up to 30 minutes for the producer; fails if no message arrives
+input=$(nats consumer next data-pipeline processor --raw --timeout 30m)
+exec /app/process --input "$input"
+```
+
+If the producer fails, Muto doesn't tell the processor. The time limit on waiting makes sure that the job finishes anyway.
+
+`nats consumer next` acknowledges the message when it arrives, so a message isn't delivered again if the processor fails later. After a failed run, remove what is left of it before you submit the job again:
+
+```bash
+nats stream purge data-pipeline --force
+```
+
+Several agents that read from the same consumer share the messages: each message goes to one of them. Use this when chunks of work differ too much in size for the fixed split of pattern 3. For jobs that run at the same time, use a stream and topic for each.
 
 ### When to Use
 
-- Event-driven architectures
-- Asynchronous workflows
-- Long-running agents that don't have fixed end time
+- Agents that exchange more than one result while they run
 - Loose coupling between components
 - Integration with external event streams
 
 ### Advantages
 
-- Very loose coupling
-- Agents can be independent services
-- Natural for event-driven architectures
-- Scales to many agents
+- A later stage can start with the first results, before an earlier one has finished
+- No script has to stay running
 
 ### Disadvantages
 
-- More complex error handling
 - Requires message bus infrastructure
-- Harder to debug message flow
-- Need to handle message delivery guarantees
+- Waiting agents occupy resources
+- Your agents have to handle lost, repeated and late messages
 
 ---
 
 ## Pattern Comparison
 
-| Pattern | Parallelism | Coupling | Use Case | Complexity |
-|---------|-------------|----------|----------|-----------|
-| Sequential | None | Tight | Pipelines, waterfall | Low |
-| Parallel | Full | Loose | Independent work | Medium |
-| Fan-out/Fan-in | Full | Loose | Distributed compute | High |
-| Conditional | None | Tight | Decision trees | Medium |
-| Message-driven | Full | Very loose | Event-driven | High |
+| Pattern | Jobs | Parallelism | Ordered by | Complexity |
+|---------|------|-------------|------------|-----------|
+| Sequential | One per step | None | Your script | Low |
+| Parallel | One | Full | Not ordered | Low |
+| Fan-out/Fan-in | One per step | Within a step | Your script | Medium |
+| Conditional | One per step | None | Your script | Medium |
+| Message-driven | One | Full | Your agents' messages | High |
 
 ---
 
 ## Best Practices for Multi-Agent Workflows
 
-### 1. Clear Dependency Specification
+### 1. Don't Rely on the Order of Agents
 
-Always explicitly define dependencies:
-
-```yaml
-# Good: explicit dependencies
-- name: stage-b
-  dependsOn:
-    - stage-a
-
-# Avoid: implicit ordering based on sequence in YAML
-- name: stage-a
-  image: ...
-- name: stage-b
-  image: ...  # Don't rely on order!
-```
+The order of the `agents` list has no effect on which agent runs first. An agent that needs another one's result has to wait for it, or belong in a later job.
 
 ### 2. Idempotent Operations
 
-Make agents idempotent so they can be retried safely:
+Running a job again starts all its agents again, so make them safe to repeat. Write results under a fixed name, and only when they are complete:
 
 ```bash
-# Good: check if output exists before processing
-if [ -f /tmp/output.json ]; then
+# Good: skip work that is already done, and never leave half a result
+set -e   # without this, a failed /app/process would still upload its output
+output="s3://my-bucket/$run/result.json"
+if aws s3 ls "$output" > /dev/null; then
   echo "Already processed"
 else
-  /app/process.sh
+  /app/process > /tmp/result.json
+  aws s3 cp /tmp/result.json "$output"
 fi
-
-# Bad: always overwrites, fails on second run
-/app/process.sh > /tmp/output.json
 ```
 
-### 3. Shared Storage Strategy
+A file in the agent's own filesystem doesn't help here: the next run has a new Pod.
 
-Choose a shared storage approach for intermediate results:
+### 3. Pass References, Not Data
 
-```yaml
-# Option 1: Volume mounts (local storage)
-volumeMounts:
-  - name: shared
-    mountPath: /shared
-    
-# Option 2: Cloud storage (S3, GCS)
-env:
-  - name: STAGING_BUCKET
-    value: s3://my-staging
-    
-# Option 3: Message bus (loosest coupling)
-env:
-  - name: MESSAGE_BUS_URL
-    value: nats://cluster
-```
+Put intermediate results into shared storage, and only their location into messages. See [Message Size Guidelines](./best-practices.md#message-size-guidelines).
 
 ### 4. Error Handling
 
-Plan for failures in multi-agent workflows:
-
-```yaml
-# Ensure stages can recover from failures
-retryPolicy:
-  maxRetries: 3
-  backoffSeconds: 10
-
-# Add timeouts to prevent hanging
-timeout: 1h
-activeDeadlineSeconds: 3600
-
-# Use conditional logic for error paths
-command:
-  - /bin/sh
-  - -c
-  - |
-    if ! /app/process.sh; then
-      /app/recovery.sh
-      exit 1
-    fi
-```
+- Limit how long an agent waits or works. A job has no timeout, and one agent that hangs keeps it `Running`. See [Timeouts](./scheduling-agent-jobs.md#timeouts).
+- Exit with a non-zero code on failure. That is the only thing Muto learns about the result.
+- Retry transient errors inside the agent. See [Retries](./scheduling-agent-jobs.md#retries).
 
 ### 5. Resource Allocation
 
-Allocate resources appropriate to each stage:
-
-```yaml
-agents:
-  # Heavy compute
-  - name: processor
-    resources:
-      requests:
-        cpu: "4"
-        memory: "8Gi"
-      limits:
-        cpu: "8"
-        memory: "16Gi"
-  
-  # Light coordination
-  - name: coordinator
-    resources:
-      requests:
-        cpu: "100m"
-        memory: "128Mi"
-      limits:
-        cpu: "500m"
-        memory: "512Mi"
-```
+Requests and limits are set for a whole namespace, not for a role. To give heavy and light agents different defaults, run them as jobs of different Tenants. See [Setting Requests and Limits](./best-practices.md#setting-requests-and-limits).
 
 ### 6. Monitoring Workflow Progress
 
-Add observability to track multi-agent workflows:
-
 ```bash
-# Watch job progress
-kubectl get agentjob workflow -o json | \
-  jq '.status.agents[] | {name, phase, startTime, completionTime}'
+# All jobs of a run, by the label set in the manifests
+kubectl get agentjobs -n tenant-a -l run=run-20260903103045
 
-# Check for slow stages
-kubectl describe agentjob workflow | grep "Duration"
+# Which agents of a job have finished
+kubectl get agentjob parallel-processing -n tenant-a -o json | jq '.status.agentResults'
 
-# Monitor resource usage
-kubectl top pods -l job=workflow
+# Start and end of each agent, to find the slow ones
+kubectl get pods -n tenant-a -l muto.io/job=parallel-processing -o json | jq '
+  .items[] | {name: .metadata.name, state: .status.containerStatuses[0].state}'
+
+# Resource usage of running agents (needs metrics-server)
+kubectl top pods -n tenant-a -l muto.io/job=parallel-processing
 ```
 
 ---

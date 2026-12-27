@@ -10,8 +10,8 @@ How to monitor the Muto operator as it works today: health probes, Prometheus me
 | Signal | Status | Where |
 |---|---|---|
 | Health probes | ✅ Available | `:8081/healthz`, `:8081/readyz` |
-| Prometheus metrics | ⚠️ controller-runtime built-in metrics only | `:8080/metrics` |
-| Logs | ⚠️ Plain-text key/value lines, fixed level and format | stderr (container logs) |
+| Built-in controller-runtime metrics | ✅ Available | `:8080/metrics` |
+| Logs | ✅ JSON lines by default; level and format configurable | stdout (container logs) |
 | Custom `muto_*` metrics | ✅ Available | `:8080/metrics` |
 | Distributed tracing (OpenTelemetry) | ✅ Available (off by default) | OTLP/HTTP export; set `OTEL_EXPORTER_OTLP_ENDPOINT` to enable |
 
@@ -117,7 +117,7 @@ Deleting a `Running` job lowers `muto_agents_running` and `muto_job_queue_depth`
 
 Labeled histograms and gauges appear only after their first observation. For example, `controller_runtime_reconcile_time_seconds` and `workqueue_depth` show up once the operator has reconciled an object.
 
-Job-level `muto_*` metrics are documented above. Message bus metrics are not implemented yet; they're planned in [#79].
+There are no message bus metrics: the operator doesn't connect to a bus. Use those of your broker.
 
 ### Scraping
 
@@ -203,12 +203,12 @@ sum by (code) (rate(rest_client_requests_total{code!~"2.."}[5m]))
 
 ## Logging
 
-The `muto-operator` writes to **stdout** and `muto-mcp` writes to **stderr**. Each line has a timestamp, the logger name, and key/value pairs:
+The `muto-operator` writes to **stdout** and `muto-mcp` writes to **stderr**. Each line has a level, a timestamp, a message, and key/value pairs:
 
 JSON (default):
 ```json
-{"level":"info","ts":"2026-09-12T09:43:29.123Z","logger":"muto-operator","msg":"starting muto-operator","platform":"k8s"}
-{"level":"info","ts":"2026-09-12T09:46:39.456Z","logger":"muto-operator.tenant","msg":"adding tenant finalizer","controllerGroup":"muto.io","controllerKind":"Tenant","Tenant":{"name":"demo-tenant"},"namespace":"","name":"demo-tenant","reconcileID":"c0c3b48e-78e4-42f5-86ae-334acbd8aa8f","tenant":"demo-tenant","finalizer":"muto.io/tenant-cleanup"}
+{"level":"info","ts":1789206209.123,"logger":"muto-operator","msg":"starting muto-operator","platform":"k8s"}
+{"level":"info","ts":1789206399.456,"msg":"adding tenant finalizer","controller":"tenant","controllerGroup":"muto.io","controllerKind":"Tenant","Tenant":{"name":"demo-tenant"},"namespace":"","name":"demo-tenant","reconcileID":"c0c3b48e-78e4-42f5-86ae-334acbd8aa8f","tenant":"demo-tenant","finalizer":"muto.io/tenant-cleanup"}
 ```
 
 Console (`MUTO_LOG_FORMAT=console`):
@@ -218,8 +218,9 @@ Console (`MUTO_LOG_FORMAT=console`):
 
 - Format and level are configurable via `MUTO_LOG_FORMAT` (`json`, default, or `console`) and `MUTO_LOG_LEVEL` (`debug`/`info`/`warn`/`error`, default `info`); both are matched case-insensitively. See [Environment Variables](../configuration/environment-variables.md).
 - Setting `MUTO_LOG_LEVEL=debug` raises verbosity so `V(1)`-and-above messages are emitted too; `warn` or `error` narrows output instead.
-- Errors are logged with an `"error"` key.
-- Timestamps are ISO 8601 with millisecond precision and in UTC.
+- Errors have the level `error`, the message of the error in the key `error`, and a stack trace. In the JSON format it is in the key `stacktrace`; in the console format it follows on separate lines.
+- Timestamps are Unix time in seconds in the JSON format, and ISO 8601 in the time zone of the container in the console format.
+- Libraries can write single lines in a format of their own.
 
 ### Viewing Logs
 
@@ -241,7 +242,7 @@ kubectl logs -n muto-system deployment/muto-operator --previous
 
 #### CloudFoundry
 
-The operator writes to stderr, so its lines appear as `ERR` in `cf logs`.
+The operator writes to stdout, so its lines appear as `OUT` in `cf logs`, including errors.
 
 ```bash
 # Recent logs
@@ -253,23 +254,27 @@ cf logs muto-operator
 
 ### Filtering Logs
 
+For the JSON format:
+
 ```bash
 # Errors only
-kubectl logs -n muto-system deployment/muto-operator | grep '"error"='
+kubectl logs -n muto-system deployment/muto-operator | grep '"level":"error"'
 
 # One reconciler
-kubectl logs -n muto-system deployment/muto-operator | grep '"controller"="agentjob"'
+kubectl logs -n muto-system deployment/muto-operator | grep '"controller":"agentjob"'
 
 # One object
-kubectl logs -n muto-system deployment/muto-operator | grep '"name"="my-job"'
+kubectl logs -n muto-system deployment/muto-operator | grep '"name":"my-job"'
 
 # One reconciliation
-kubectl logs -n muto-system deployment/muto-operator | grep '"reconcileID"="<id>"'
+kubectl logs -n muto-system deployment/muto-operator | grep '"reconcileID":"<id>"'
 ```
+
+With several replicas, `deployment/muto-operator` picks one Pod, which may not be the leader. Use `-l app.kubernetes.io/name=muto --prefix --tail=-1` instead to read all of them.
 
 ### Log Aggregation
 
-Any collector that ships container logs works, such as Fluent Bit, Grafana Alloy/Promtail, Vector, or Filebeat. The lines aren't JSON, so parse them with a regex or logfmt-style parser rather than a JSON parser.
+Any collector that ships container logs works, such as Fluent Bit, Grafana Alloy, Vector, or Filebeat. Parse the lines as JSON, and keep a line that isn't JSON as plain text.
 
 ## Distributed Tracing
 
@@ -310,14 +315,17 @@ metrics:
 
 It covers: a high reconcile error rate per reconciler, a high AgentJob failure rate per tenant, a sustained job-queue backlog per tenant, and a complete stop in reconcile activity. See `deploy/helm/muto/templates/prometheusrule.yaml` for the exact expressions and thresholds, and adjust them to your workload before relying on them.
 
-If your cluster doesn't run the Prometheus Operator, here are the same ideas as plain Prometheus rules using the available metrics. Adjust thresholds, and the `job` label in `MutoOperatorDown`, to your setup.
+!!! warning "The chart has no alert for an operator that is down"
+    `MutoNoReconciliationActivity` fires only while the operator still exports metrics but no longer reconciles. When the operator is gone, its series vanish too, the expression has no result, and the alert stays silent. Add `MutoOperatorDown` and `MutoOperatorRestarting` from the rules below, with the Prometheus Operator in a `PrometheusRule` of your own.
+
+These are plain Prometheus rules, for these two alerts and for clusters without the Prometheus Operator. Adjust the thresholds to your setup, and the `job` label in `MutoOperatorDown`: with the chart's `ServiceMonitor` it is the name of the metrics Service, `muto-operator-metrics` for the release `muto-operator`. With your own scrape configuration it is usually the `job_name` there.
 
 ```yaml
 groups:
   - name: muto-operator
     rules:
       - alert: MutoOperatorDown
-        expr: absent(up{job="muto-operator"} == 1)
+        expr: absent(up{job="muto-operator-metrics"} == 1)
         for: 5m
         annotations:
           summary: "Muto operator metrics endpoint is not being scraped"
@@ -366,7 +374,6 @@ Without the secret the workflow logs a notice and succeeds, so forks are unaffec
 
 ## Known Limitations
 
-- The metrics (`:8080`) and health probe (`:8081`) addresses are fixed. The Helm values `metrics.port` and `healthProbe.port` only change the container port declarations, so changing them breaks scraping or the probes.
 - `metrics.enabled: false` turns off the metrics server entirely (via `MUTO_METRICS_BIND_ADDRESS=0`), not just its Service/ServiceMonitor/annotations.
 - The metrics endpoint is plain HTTP without authentication. Restrict access with a NetworkPolicy.
 - `/readyz` doesn't reflect API server connectivity or cache sync.
@@ -380,9 +387,8 @@ Without the secret the workflow logs a notice and succeeds, so forks are unaffec
 
 1. **Alert on sustained error ratios.** Don't page on individual reconcile errors.
 2. **Watch queue depth and queue latency.** A growing `workqueue_depth` is the earliest sign of a backlog.
-3. **Keep the chart's port defaults.** The binary doesn't read `metrics.port` or `healthProbe.port`.
-4. **Parse logs as key/value text.** A JSON parser drops or mangles the operator's lines.
-5. **Restrict access to `:8080`.** The metrics endpoint is unauthenticated.
+3. **Keep the JSON log format** if a collector parses the logs. The console format spreads errors over several lines.
+4. **Restrict access to `:8080`.** The metrics endpoint is unauthenticated.
 
 ---
 

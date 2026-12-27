@@ -16,7 +16,7 @@ Guide to setting up your development environment and running tests on your machi
 Install these tools before running tests:
 
 ```bash
-# Go (1.26+)
+# Go (1.27+)
 go version
 
 # Docker
@@ -26,7 +26,7 @@ docker --version
 kind version
 
 # kubectl
-kubectl version
+kubectl version --client
 
 # Make
 make --version
@@ -39,22 +39,23 @@ git --version
 
 **macOS:**
 ```bash
-brew install go docker kind kubernetes-cli
-brew install --cask docker  # Docker Desktop GUI
+brew install go kind kubernetes-cli
+brew install --cask docker  # Docker Desktop
 ```
 
 **Linux (Ubuntu/Debian):**
 ```bash
 # Go
-wget https://go.dev/dl/go1.26.linux-amd64.tar.gz
-tar -C /usr/local -xzf go1.26.linux-amd64.tar.gz
+curl -LO https://go.dev/dl/go1.27.0.linux-amd64.tar.gz
+sudo tar -C /usr/local -xzf go1.27.0.linux-amd64.tar.gz
+export PATH=$PATH:/usr/local/go/bin
 
 # Docker
 curl -fsSL https://get.docker.com | sh
 sudo usermod -aG docker $USER
 
 # Kind
-curl -Lo ./kind https://kind.sigs.k8s.io/dl/latest/kind-linux-amd64
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
 chmod +x ./kind
 sudo mv ./kind /usr/local/bin/kind
 
@@ -83,36 +84,21 @@ cd muto
 ```bash
 # Download Go modules
 go mod download
-
-# Install development tools
-make install-tools
 ```
 
-### Create Kind Cluster
+The Ginkgo runner and `controller-gen` are started with `go run`, so the tests need nothing else. For the checks [before a pull request](#before-opening-pr) you also need `golangci-lint`, `helm` and Python 3.
+
+### Create Kind Cluster (optional)
+
+The Kubernetes integration suite starts its own k3s cluster in Docker. To run it against kind instead:
 
 ```bash
-# Create single-node cluster
-kind create cluster --name muto-test
+make kind-up
+export MUTO_USE_EXISTING_CLUSTER=true
 
 # Verify cluster
-kubectl cluster-info --context kind-muto-test
+kubectl cluster-info --context kind-muto-dev
 kubectl get nodes
-```
-
-### Verify Setup
-
-```bash
-# Run quick diagnostics
-make setup-verify
-```
-
-Expected output:
-```
-✓ Go 1.26.0
-✓ Docker running
-✓ Kind cluster ready
-✓ kubectl configured
-✓ All tools installed
 ```
 
 ## Running Tests
@@ -126,34 +112,37 @@ make test-unit
 ```
 
 **What it tests:**
-- Job validation
-- State machine logic
-- Scheduler logic
-- Message formatting
+- Core packages: scheduler, state machine, tenant validation, messaging
+- Platform adapters and reconcilers
+- MCP server and tools
+- Helm chart and documentation checks
 
-### Full Test Suite (30 min)
+### Full Test Suite
 
 Unit tests + integration tests:
 
 ```bash
-make test
+make test-unit
+make test-integration
 ```
 
 **What it includes:**
-1. Unit tests (5 min)
-2. Integration tests - Kubernetes (15 min)
-3. Integration tests - CloudFoundry (10 min)
+1. Unit tests
+2. Integration tests - Kubernetes (needs Docker, or an existing cluster)
+3. Integration tests - CloudFoundry (mock CF server unless `CF_E2E_API_URL` is set)
+
+If the Kubernetes suite cannot reach or start a cluster, it **skips** every spec and still passes. Check the skip count in the output.
 
 ### Platform-Specific Tests
 
 **Kubernetes only:**
 ```bash
-make test-k8s
+make test-integration-k8s
 ```
 
 **CloudFoundry only:**
 ```bash
-make test-cf
+make test-integration-cf
 ```
 
 ### Specific Test
@@ -162,25 +151,13 @@ Run a single test:
 
 ```bash
 # By function name
-go test ./core/agent -run TestValidate -v
+go test ./core/tenant -run TestValidateTenant -v
 
 # By pattern
-go test ./... -run "JobScheduling" -v
+go test ./... -run "Schedule" -v
 
-# By label (integration tests)
-go test ./test/integration/k8s/... -v
-```
-
-### Watch Mode
-
-Rerun tests on file changes:
-
-```bash
-# Install watcher
-go install github.com/cosmtrek/air@latest
-
-# Run in watch mode
-air
+# Integration specs, by Ginkgo description
+go test -tags integration ./test/integration/k8s -v -ginkgo.focus="Tenant"
 ```
 
 ## Debugging Tests
@@ -198,30 +175,35 @@ go test ./core/agent -v
 For integration tests:
 
 ```bash
-go test ./test/integration/k8s/... -v -ginkgo.v
+go test -tags integration ./test/integration/k8s -v -ginkgo.v
 ```
 
 ### Debug Single Test
 
-Stop on first failure and show full output:
+Stop on first failure:
 
 ```bash
-go test ./core/agent -run TestName -v -ginkgo.fail-fast
+# Unit tests
+go test ./core/scheduler -run TestCancelJob -v -failfast
+
+# Integration specs
+go test -tags integration ./test/integration/k8s -v -ginkgo.focus="Tenant" -ginkgo.fail-fast
 ```
+
+The `-ginkgo.*` flags only work on the integration suites; unit test packages reject them.
 
 ### Print Logs During Test
 
 ```go
 It("does something", func() {
-    fmt.Println("Debug output here")
     By("when this happens")
-    // Your test
+    GinkgoWriter.Println("Debug output here")
 })
 ```
 
 Run with output:
 ```bash
-go test ./... -v -args -ginkgo.v
+go test -tags integration ./test/integration/k8s -v -ginkgo.v
 ```
 
 ### Attach Debugger
@@ -233,7 +215,7 @@ Use your IDE's debugger or Delve:
 go install github.com/go-delve/delve/cmd/dlv@latest
 
 # Run test under debugger
-dlv test ./core/agent -- -test.run TestValidate
+dlv test ./core/tenant -- -test.run TestValidateTenant
 ```
 
 ## Troubleshooting Common Issues
@@ -255,8 +237,8 @@ docker ps
 
 ```bash
 # Recreate cluster
-kind delete cluster --name muto-test
-kind create cluster --name muto-test
+make kind-down
+make kind-up
 
 # Verify cluster is ready
 kubectl cluster-info
@@ -271,30 +253,12 @@ Increase Docker memory limit:
 1. Preferences -> Resources
 2. Set Memory to 8GB+
 
-**Command line:**
-```bash
-docker run --memory 8g --memory-swap 8g
-```
-
-### Port Already in Use
-
-If NATS or other services fail to start:
-
-```bash
-# Find what's using the port
-lsof -i :4222  # NATS
-lsof -i :6379  # Redis
-
-# Kill process
-kill -9 <PID>
-```
-
 ### Tests Timeout
 
 Increase timeout for slow systems:
 
 ```bash
-go test ./... -timeout 40m
+go test -tags integration ./test/integration/... -timeout 40m
 ```
 
 ### Dependency Download Failures
@@ -311,7 +275,7 @@ go mod download
 
 1. **Check Go version:**
    ```bash
-   go version  # Should be 1.26+
+   go version  # Should be 1.27+
    ```
 
 2. **Check Docker:**
@@ -335,27 +299,34 @@ go mod download
 make test-unit
 
 # Check formatting
-make fmt
+gofmt -l .
 
 # Run linter
-make lint
+golangci-lint run ./...
 ```
 
 ### Before Pushing
 
 ```bash
 # Full test suite
-make test
+make test-unit
+make test-integration
 
 # Check coverage
-make coverage
+go tool cover -func=coverage.out
 ```
 
 ### Before Opening PR
 
 ```bash
-# Full validation
-make validate
+# Everything CI checks
+golangci-lint run ./...
+make build
+make test-unit
+make test-integration-k8s
+make test-integration-cf
+helm lint deploy/helm/muto
+python3 -m unittest discover -s scripts/ci-health
 ```
 
 ## Viewing Test Coverage
@@ -385,42 +356,28 @@ go tool cover -func=coverage.out
 **By threshold:**
 ```bash
 # Find functions below 80% coverage
-go tool cover -func=coverage.out | awk '$NF < 80'
+go tool cover -func=coverage.out | awk '$NF+0 < 80'
 ```
 
 ## Continuous Development
 
 ### Test-Driven Development (TDD)
 
-```bash
-# 1. Write failing test
-# vim core/agent/job_test.go
-# Add: It("should do X", func() { ... })
-
-# 2. Run test to see it fail
-go test ./core/agent -run TestX -v
-
-# 3. Write minimal code to pass
-# vim core/agent/job.go
-
-# 4. Run test again
-go test ./core/agent -run TestX -v
-
-# 5. Refactor if needed
-# Repeat
-```
+1. Write a failing test, for example `TestMyBehaviour` in `core/scheduler/scheduler_test.go`
+2. See it fail: `go test ./core/scheduler -run TestMyBehaviour -v`
+3. Write the minimal code to pass
+4. Run the test again, then refactor
 
 ### Incremental Testing
 
-Test only what changed:
+Test only the packages you changed:
 
 ```bash
 # Show what files changed
 git diff --name-only
 
-# Test only modified packages
-git diff --name-only | xargs -I {} dirname {} | sort -u | \
-  xargs -I {} go test ./{}/...
+# Test a changed package and everything below it
+go test ./core/...
 ```
 
 ## Performance Tips
@@ -444,17 +401,14 @@ The report is written to `test-results/profile/profile.md`. See [Test Profiling]
    go test -parallel 8 ./...
    ```
 
-2. **Skip slow tests during development:**
+2. **Skip the integration suites during development:** they are behind the `integration` build tag, so `make test-unit` leaves them out.
+
+3. **Use `-run` to select tests:**
    ```bash
-   go test -short ./...
+   go test ./core/... -run "^TestSchedule"
    ```
 
-3. **Use `-run` to skip tests:**
-   ```bash
-   go test -run "^TestFast" ./...
-   ```
-
-4. **Cache test results:**
+4. **Bypass the test cache:**
    ```bash
    go test -count=1 ./...  # Force rerun (don't cache)
    ```
@@ -465,8 +419,8 @@ The report is written to `test-results/profile/profile.md`. See [Test Profiling]
 # Limit concurrent tests
 go test -p 1 ./...
 
-# Reduce test verbosity
-go test ./... -q
+# Verbosity is off unless you pass -v
+go test ./...
 ```
 
 ## IDE Integration
@@ -481,7 +435,7 @@ Install Go extension:
 **Run tests in VSCode:**
 - Right-click test file -> "Run Tests"
 - Click CodeLens on test function
-- Cmd/Ctrl + Shift + T to toggle test file
+- Cmd/Ctrl + Shift + P -> "Go: Toggle Test File" to switch between a file and its test
 
 ### GoLand / IntelliJ IDEA
 
@@ -507,11 +461,8 @@ Use `act` to run GitHub Actions locally:
 # Install act
 brew install act
 
-# Run all workflows
-act
-
-# Run specific workflow
-act -j test
+# Run one job from .github/workflows/ci.yml
+act -j unit-test
 ```
 
 ## Making Changes
@@ -523,17 +474,17 @@ act -j test
 git checkout -b feature/my-feature
 
 # 2. Make changes
-vim core/agent/job.go
-vim core/agent/job_test.go
+vim core/scheduler/scheduler.go
+vim core/scheduler/scheduler_test.go
 
 # 3. Run tests
 make test-unit
 
-# 4. If tests pass, run full suite
-make test
+# 4. If tests pass, run the integration suites
+make test-integration
 
 # 5. Format code
-make fmt
+gofmt -w .
 
 # 6. Commit
 git add -A
@@ -546,15 +497,18 @@ git push -u origin feature/my-feature
 ### Common Make Targets
 
 ```bash
-make test-unit        # Unit tests only
-make test-k8s        # Kubernetes integration tests
-make test-cf         # CloudFoundry integration tests
-make test            # All tests
-make fmt             # Format code
-make lint            # Run linter
-make build           # Build binaries
-make clean           # Clean build artifacts
-make help            # Show all targets
+make build                 # Build bin/muto-operator and bin/muto-mcp
+make generate              # Regenerate CRDs and deepcopy code
+make test-unit             # Unit tests with coverage
+make test-integration      # Both integration suites with go test
+make test-integration-k8s  # Kubernetes suite with Ginkgo
+make test-integration-cf   # CloudFoundry suite with Ginkgo
+make test-e2e              # test-integration-k8s and test-integration-cf
+make test-profile          # Profile the integration suites
+make kind-up               # Create the muto-dev kind cluster
+make kind-down             # Delete it
+make docker-build          # Build the images
+make docker-push           # Build and push the images
 ```
 
 ---

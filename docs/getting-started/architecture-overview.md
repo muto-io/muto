@@ -7,110 +7,100 @@ Understand the high-level design of Muto.
 Muto consists of three main layers:
 
 ### 1. User/API Layer
-- **Claude/LLM**: Interacts with Muto via MCP protocol
 - **kubectl/Helm**: Kubernetes tools for declarative management
-- **CloudFoundry CLI**: CF tools for CloudFoundry deployments
+- **Claude/LLM**: Interacts with the Muto MCP server via MCP protocol
+- **Kubernetes API**: Stores the `Tenant`, `AgentJob` and `AgentFleet` resources
 
 ### 2. Muto Orchestration Layer
-- **Operator**: Kubernetes-native controller that manages state
-- **Scheduler**: Decides where and when to run jobs
-- **Reconcilers**: Control loops that ensure desired state
-- **Message Bus**: NATS/Kafka for inter-agent communication
+- **Operator** (`muto-operator`): Kubernetes-native controller that manages state
+- **Reconcilers**: Control loops in the operator that ensure desired state
+- **MCP server** (`muto-mcp`): Starts agents for MCP clients, with a scheduler that keeps its jobs in memory
 
 ### 3. Execution Layer
-- **Kubernetes Platform**: Pods, CRDs, namespaces, RBAC
-- **CloudFoundry Platform**: Tasks, spaces, API
-- **Container Runtimes**: Docker containers executing agents
+- **Kubernetes Platform**: Each agent is a Pod
+- **CloudFoundry Platform**: Each agent is a task
+
+A message bus isn't part of Muto. If your agents exchange messages, you run the bus yourself.
 
 ## Data Flow
 
 ### Scenario 1: User Schedules an Agent Job (Kubernetes)
 
 ```
-1. User/Claude submits AgentJob CRD
-   kubectl apply -f job.yaml
-   
+1. User creates an AgentJob in the namespace of its Tenant
+   kubectl create -f job.yaml
+
 2. Kubernetes API server persists it in etcd
-   
-3. Muto operator watches for new AgentJobs
-   EventWatcher detects new job → triggers reconciliation
-   
+
+3. Muto operator watches AgentJobs
+   New job → triggers reconciliation
+
 4. AgentJobReconciler processes the job:
-   - Validates job spec (tenant, resources, etc.)
-   - Updates job status: Pending → Scheduled
-   - Creates corresponding K8s Pod/Job
-   
-5. Kubernetes scheduler assigns Pod to node
-   kubelet pulls container image
-   
-6. Agent container starts executing
-   EventWatcher monitors for completion
-   
-7. When done, reconciler updates AgentJob status:
-   Running → Completed (or Failed)
-   
-8. User can retrieve results:
-   kubectl logs agentjob/job-name
-   kubectl get agentjob job-name -o json
+   - Checks that the Tenant exists and has this namespace
+   - Updates job status to Pending
+   - Creates a Pod for each agent
+   - Updates job status: Pending → Running
+
+5. Kubernetes scheduler assigns Pods to nodes
+   kubelet pulls container images and starts the agents
+
+6. The reconciler checks the Pods every 5 seconds
+
+7. When all have finished, it updates the job status:
+   Running → Succeeded (or Failed)
+
+8. User looks at the results:
+   kubectl get agentjob job-name -n tenant-a -o yaml
+   kubectl logs -n tenant-a -l muto.io/job=job-name --prefix
 ```
 
-### Scenario 2: Multi-Agent Workflow with Message Coordination
+### Scenario 2: Multi-Agent Workflow
+
+All agents of a job start together, so stages that depend on each other are separate jobs. A script or program of yours submits them in order:
 
 ```
-1. User defines AgentJob with multiple agents:
-   - Agent A: Extract data
-   - Agent B: Transform (depends on A)
-   - Agent C: Aggregate (depends on B)
-   
-2. Scheduler creates execution plan:
-   - Start Agent A
-   
-3. Agent A completes:
-   - Publishes results to message bus topic "workflow/a-complete"
-   
-4. Agent B listens to "workflow/a-complete":
-   - Receives notification, starts processing
-   - Publishes to "workflow/b-complete"
-   
-5. Agent C listens to "workflow/b-complete":
-   - Receives notification, aggregates results
-   - Publishes final results
-   
-6. JobReconciler monitors for completion
-   Job status updated to Completed
+1. Script submits job "extract", and waits
+   - The agent writes its result to object storage
+   - Job status becomes Succeeded
+
+2. Script submits job "transform", and waits
+   - Several agents each read a part of the data,
+     and write their results
+   - Job status becomes Succeeded when all have finished
+
+3. Script submits job "aggregate", and waits
+   - The agent combines the results
 ```
+
+[Example: Multi-Agent Data Pipeline](../usage/examples/multi-agent-workflow.md) is a complete version of this. Alternatively, the agents of one job can wait for each other's messages; see [Message-Driven Coordination](../usage/multi-agent-patterns.md#pattern-5-message-driven-coordination).
 
 ## Platform Abstraction
 
 Muto abstracts away platform differences using the adapter pattern:
 
 ```
-                     Muto Core
-                  (Platform-agnostic)
-                        │
-            ┌───────────┼───────────┐
-            │           │           │
-            ▼           ▼           ▼
-        Scheduler   Messaging   Reconcilers
-            │           │           │
-            └───────────┼───────────┘
-                        │
-            ┌───────────┴───────────┐
-            │ PlatformAdapter       │
-            │ Interface             │
-            └───────────┬───────────┘
-            ┌───────────┴───────────┐
-            ▼                       ▼
-       K8s Adapter            CF Adapter
-       ├─ CreateJob           ├─ CreateTask
-       ├─ GetStatus           ├─ GetStatus
-       ├─ DeleteJob           ├─ DeleteTask
-       └─ WatchEvents         └─ WatchEvents
-            │                       │
-            ▼                       ▼
-       Kubernetes              CloudFoundry
-       (Pods, CRDs)            (Tasks, Spaces)
+      Operator                     MCP server
+   AgentJobReconciler               Scheduler
+          │                             │
+          └──────────────┬──────────────┘
+                         │
+             ┌───────────┴───────────┐
+             │ PlatformAdapter       │
+             │ ├─ SpawnAgent         │
+             │ ├─ AgentStatus        │
+             │ ├─ WatchAgent         │
+             │ └─ TerminateAgent     │
+             └───────────┬───────────┘
+             ┌───────────┴───────────┐
+             ▼                       ▼
+        K8s Adapter             CF Adapter
+             │                (operator only)
+             ▼                       ▼
+        Kubernetes              CloudFoundry
+        (Pods)                  (Tasks)
 ```
+
+The operator uses the adapter that [`MUTO_PLATFORM`](../configuration/environment-variables.md#muto_platform) names. With CloudFoundry, tenants and jobs are still Kubernetes resources.
 
 ## Reconciliation Loop (The Heart of Muto)
 
@@ -121,71 +111,55 @@ START
   │
   ▼
 ┌─────────────────────────────────────────────┐
-│ WATCH: Monitor for events                   │
-│ - New AgentJob created                      │
-│ - Job status changed                        │
-│ - Pod/Task completed                        │
+│ WATCH: Wait for a reason to act             │
+│ - AgentJob created, changed or deleted      │
+│ - 5 seconds passed for a running job        │
+│ - TTL of a finished job passed              │
 └──────────────────┬──────────────────────────┘
                    │
                    ▼
 ┌─────────────────────────────────────────────┐
 │ DETECT DRIFT: Compare desired vs. actual    │
-│ - Desired: AgentJob spec says "running"    │
-│ - Actual: No Pod/Task exists                │
-│ - Drift detected? → Action needed           │
+│ - Agents that haven't been started yet?     │
+│ - Agents that have finished?                │
 └──────────────────┬──────────────────────────┘
                    │
                    ▼
 ┌─────────────────────────────────────────────┐
 │ ACT: Take corrective actions                │
-│ - Create Pod if needed                      │
-│ - Update status if changed                  │
-│ - Retry if failed                           │
-│ - Clean up if deleted                       │
+│ - Start missing agents                      │
+│ - Delete agents of deleted or expired jobs  │
 └──────────────────┬──────────────────────────┘
                    │
                    ▼
 ┌─────────────────────────────────────────────┐
-│ VERIFY: Confirm actions succeeded           │
-│ - Pod created? Status updated?              │
-│ - If not, will retry in next loop           │
+│ RECORD: Update the job's status             │
+│ - If a step failed, retry with backoff      │
 └──────────────────┬──────────────────────────┘
                    │
                    ▼
-            SLEEP (backoff)
-                   │
-                   └───────────────┐
-                                   │
-                                   ▼
-                                START (loop)
+                 START (loop)
 ```
 
 **Key properties:**
 - **Idempotent**: Running reconciliation twice is safe
-- **Resilient**: Transient failures are retried
-- **Observable**: Each loop iteration is logged
-- **Autonomous**: No manual intervention needed
+- **Resilient**: Failed steps of the operator are retried. Agents that fail are not
+- **Observable**: Each reconciliation is counted in the metrics, and errors are logged
 
 ## Multi-Tenancy Model
 
-Each tenant has complete isolation:
+Each tenant has its own namespace, and its jobs must be in it:
 
 ```
 Tenant A              Tenant B              Tenant C
 │                     │                     │
 ├─ Namespace: a       ├─ Namespace: b       ├─ Namespace: c
-├─ RBAC: a-only       ├─ RBAC: b-only       ├─ RBAC: c-only
-├─ Topics: a/*        ├─ Topics: b/*        ├─ Topics: c/*
-└─ Jobs: isolated     └─ Jobs: isolated     └─ Jobs: isolated
-
-Message Bus
-├─ a/workflow/topic
-├─ a/notifications/topic
-├─ b/workflow/topic
-├─ b/notifications/topic
-└─ c/workflow/topic
-   (Tenant C cannot see/access a/* or b/* topics)
+└─ Jobs and Pods      └─ Jobs and Pods      └─ Jobs and Pods
 ```
+
+On CloudFoundry, each tenant has its own org or space instead.
+
+Muto creates no RBAC, quotas or network policies for a tenant; see [Multi-Tenant Setup](../configuration/multi-tenant-setup.md#what-you-still-have-to-set-up-yourself). On a message bus, start topics with `tenant.<tenant>.` to keep tenants apart. Only the access control of your bus can enforce that.
 
 ## Monitoring & Observability
 
@@ -194,7 +168,7 @@ The operator exposes the observability that controller-runtime provides:
 ```
 Muto Operator
         │
-        ├─ Logs (JSON by default, stderr)
+        ├─ Logs (JSON by default, stdout)
         │  └─ e.g. "adding tenant finalizer", reconcile errors
         │
         ├─ Prometheus Metrics (:8080/metrics)
@@ -210,23 +184,19 @@ OpenTelemetry tracing is available across the reconcile/scheduler/platform-adapt
 
 ## Extensibility
 
-Muto is designed to be extended:
-
 ### Custom Reconcilers
-Write your own reconciler for domain-specific logic to handle custom workflows or integrate with external systems. Custom reconcilers implement the reconciliation interface and hook into the control loop.
+Muto's resources are ordinary Kubernetes resources, so your own controller can watch and create them, for example to alert on long-running jobs or to submit failed ones again. It runs beside the operator; the operator itself has no plugin mechanism. See [Building Custom Reconcilers](../usage/examples/custom-reconciler.md).
 
-### Custom Message Bus
-Plug in your own message bus implementation to use a different transport (e.g., Redis, RabbitMQ) instead of the default NATS or Kafka. Custom implementations must support publish/subscribe semantics.
+### Admission Rules
+Muto has no validation or mutation webhooks of its own. Kubernetes admission control works on its resources as on any other, for example a `ValidatingAdmissionPolicy` that only allows images from your registry.
 
-### Webhooks
-Validate or mutate jobs before creation:
-- **Validation webhooks:** Reject invalid jobs based on custom rules
-- **Mutation webhooks:** Modify jobs before creation (e.g., inject sidecar containers)
+### Message Bus
+Your agents choose and connect to the message bus, so you can use any that your images support.
 
 ---
 
 ## Next Steps
 
 - **[Quick Start](./quick-start.md)** - See it in action
-- **[Architecture Deep Dives](../architecture/)** - Detailed component docs
-- **[Deployment](../deployment/)** - Run in production
+- **[Architecture Deep Dives](../architecture/overview.md)** - Detailed component docs
+- **[Deployment](../deployment/k8s.md)** - Run in production

@@ -48,8 +48,9 @@ make test-e2e
 
 ```
 test/integration/
-├── k8s/                           # Kubernetes e2e tests (13 files)
+├── k8s/                           # Kubernetes e2e tests
 │   ├── suite_test.go              # K8s cluster setup
+│   ├── helpers_test.go            # K8s test helpers
 │   ├── agentjob_lifecycle_test.go
 │   ├── a2a_gateway_test.go
 │   ├── failure_scenarios_test.go
@@ -58,13 +59,16 @@ test/integration/
 │   ├── mcp_roundtrip_test.go
 │   ├── stress_testing_test.go
 │   ├── tenant_test.go
+│   ├── tracing_test.go
 │   ├── ttl_cleanup_test.go
 │   ├── k8s_multiagent_coordination_test.go
 │   ├── k8s_advanced_failure_test.go
 │   └── k8s_stress_comprehensive_test.go
-├── cf/                            # CloudFoundry e2e tests (11 files)
+├── cf/                            # CloudFoundry e2e tests
 │   ├── suite_test.go              # CF test suite setup
-│   ├── e2e_setup_test.go          # CF cluster initialization
+│   ├── helpers_test.go            # CF test helpers: unique names
+│   ├── e2e_setup_test.go          # CF connection, and helpers for spaces, apps and tasks
+│   ├── e2e_adapter_test.go
 │   ├── e2e_job_lifecycle_test.go
 │   ├── e2e_multiagent_test.go
 │   ├── e2e_failure_scenarios_test.go
@@ -72,12 +76,11 @@ test/integration/
 │   ├── e2e_stress_test.go
 │   ├── e2e_cleanup_test.go
 │   ├── mockserver_test.go
+│   ├── mockserver_lifecycle_test.go
 │   ├── mockclient_test.go
 │   └── adapter_test.go
-├── helpers.go                     # Shared helpers for both platforms
-├── README.md                      # This file
-├── E2E_TESTS_SUMMARY.md          # (archived - content below)
-└── CONTRIBUTING.md               # (archived - content below)
+├── helpers.go                     # Only a comment; the helpers are in k8s/ and cf/
+└── README.md                      # This file
 ```
 
 ---
@@ -91,15 +94,15 @@ Located in `test/integration/k8s/`
 Tests agent orchestration with multiple roles:
 
 - **Coordinator and Worker Agents**: Verifies pods for both coordinator and worker roles are created and properly labeled
-- **Replica Scaling**: Validates independent scaling of worker replicas
-- **Message Bus Communication**: Ensures agents can communicate via configured message bus with proper environment variables
+- **Replicas**: Verifies a job with `maxReplicas: 5` gets worker Pods
+- **Message Bus Topic**: Verifies each agent Pod gets `MUTO_MESSAGEBUS_TOPIC`; no messages are exchanged
 - **Role Mutual Exclusivity**: Confirms each pod has exactly one role label
 
 ### Advanced Failure Scenarios (`k8s_advanced_failure_test.go`)
 
 Comprehensive failure handling tests:
 
-- **Resource Constraints**: Memory-constrained agents, CPU-constrained agents, proper resource request/limit handling
+- **Resource Constraints**: Jobs named after memory and CPU constraints get a Pod. They set no requests or limits, as `AgentJob` has no resource fields
 - **Pod Lifecycle Failures**: Startup failures and recovery, long startup times, prevention of infinite restart loops
 - **Concurrent Agent Failures**: Simultaneous pod failures, partial failures in multi-role jobs, job state preservation during failures
 
@@ -119,7 +122,7 @@ High-volume and concurrency tests:
 - **Agent Job Lifecycle** (`agentjob_lifecycle_test.go`): Job creation and lifecycle
 - **A2A Gateway** (`a2a_gateway_test.go`): A2A protocol integration
 - **Failure Scenarios** (`failure_scenarios_test.go`): Pod eviction and cleanup
-- **Helm Deployment** (`helm_deployment_test.go`): Helm-based operator deployment
+- **Helm Deployment** (`helm_deployment_test.go`): CRDs and reconcilers with resources in a separate namespace; Helm itself is not run
 - **Isolation** (`isolation_test.go`): Namespace and tenant isolation
 - **MCP Roundtrip** (`mcp_roundtrip_test.go`): MCP protocol testing
 - **Stress Testing** (`stress_testing_test.go`): Original stress scenarios
@@ -151,7 +154,7 @@ Core job execution tests:
 
 Cross-role orchestration:
 
-- **Coordinator-Worker Pattern**: Run coordinator and worker tasks, verify completion order
+- **Coordinator-Worker Pattern**: Run coordinator and worker tasks, verify that all succeed
 - **Worker Failure Gracefully**: Handle individual worker failures
 - **Resource Constraints**: Tasks with memory and disk limits
 - **Proper Scaling**: Create multiple instances of same role
@@ -171,9 +174,9 @@ Comprehensive failure handling:
 Multi-tenancy and security:
 
 - **Task Isolation Between Tenants**: Verify tasks in different spaces are isolated
-- **Prevention of Cross-Boundary Cancellation**: Prevent unauthorized task operations
-- **Resource Quotas Per Tenant**: Enforce resource limits per tenant
-- **Data Leakage Prevention**: Verify environment variables don't leak between tenants
+- **Cross-Boundary Cancellation**: Only verifies that one tenant's task keeps running; no cancellation by another tenant is attempted
+- **Resource Limits Per Tenant**: Tasks with memory and disk limits succeed in both tenants' spaces; no quota is set
+- **Data Leakage Prevention**: Verifies that apps with different environment variables are in different spaces; the variables aren't compared
 
 ### Stress Testing (`e2e_stress_test.go`)
 
@@ -205,17 +208,16 @@ Run all Kubernetes e2e tests:
 make test-integration-k8s
 ```
 
-Or with ginkgo:
+Or with ginkgo, started with `go run` like in the `Makefile`, so that nothing has to be installed:
 ```bash
-cd test/integration/k8s
-ginkgo -v ./...
+go run github.com/onsi/ginkgo/v2/ginkgo -tags=integration -v ./test/integration/k8s
 ```
 
 Run specific test suite:
 ```bash
-ginkgo -v --focus="Multi-Agent" ./test/integration/k8s
-ginkgo -v --focus="Failure" ./test/integration/k8s
-ginkgo -v --focus="Stress" ./test/integration/k8s
+go run github.com/onsi/ginkgo/v2/ginkgo -tags=integration -v --focus="Multi-Agent" ./test/integration/k8s
+go run github.com/onsi/ginkgo/v2/ginkgo -tags=integration -v --focus="Failure" ./test/integration/k8s
+go run github.com/onsi/ginkgo/v2/ginkgo -tags=integration -v --focus="Stress" ./test/integration/k8s
 ```
 
 ### CloudFoundry Tests (Local)
@@ -250,9 +252,9 @@ make test-integration-cf
 
 Or with ginkgo:
 ```bash
-ginkgo -tags=integration -v --focus="Lifecycle" ./test/integration/cf
-ginkgo -tags=integration -v --focus="Isolation" ./test/integration/cf
-ginkgo -tags=integration -v --focus="Stress" ./test/integration/cf
+go run github.com/onsi/ginkgo/v2/ginkgo -tags=integration -v --focus="Lifecycle" ./test/integration/cf
+go run github.com/onsi/ginkgo/v2/ginkgo -tags=integration -v --focus="Isolation" ./test/integration/cf
+go run github.com/onsi/ginkgo/v2/ginkgo -tags=integration -v --focus="Stress" ./test/integration/cf
 ```
 
 ### Run All E2E Tests
@@ -267,8 +269,8 @@ make test-e2e
 E2E tests run automatically via `.github/workflows/e2e-tests.yml`:
 
 ### Triggers
-- **Pull Requests** - When changes affect platform, core, or test code
-- **Push to main** - On every push to main branch
+- **Pull Requests** - When changes affect `platform/`, `core/`, `test/integration/`, the workflow, the `Makefile` or the Go modules
+- **Push to main** - For changes to the same paths
 - **Weekly Schedule** - Runs every Monday at 2 AM UTC
 
 ### PR Validation
@@ -281,7 +283,7 @@ For PRs:
 
 The workflow:
 1. Checks out latest code
-2. Sets up Go 1.26 environment
+2. Sets up the Go version from `go.mod`
 3. Runs K8s e2e tests (always)
 4. Deploys CF on kind and runs the CF e2e tests against it
 5. Uploads test results as artifacts (30-day retention)
@@ -313,27 +315,40 @@ make test-unit                 # Unit tests with coverage
 | Scenario | K8s | CF | Notes |
 |----------|-----|-----|-------|
 | Agent Job Lifecycle | ✓ | ✓ | Create, run, complete |
-| Multi-Agent Coordination | ✓ | ✓ | Multiple roles, communication |
-| Failure Scenarios | ✓ | ✓ | Crashes, timeouts, OOM |
-| Tenant Isolation | ✓ | ✓ | Data/resource separation |
-| Resource Constraints | ✓ | ✓ | Memory/CPU limits |
+| Multi-Agent Coordination | ✓ | ✓ | Multiple roles |
+| Failure Scenarios | ✓ | ✓ | K8s: Pod deletion and eviction. CF: crashes, timeouts, OOM |
+| Tenant Isolation | ✓ | ✓ | Separate namespaces or spaces |
+| Resource Constraints | - | ✓ | Memory and disk limits of CF tasks |
 | Concurrent Operations | ✓ | ✓ | High-volume testing |
 | Stress Testing | ✓ | ✓ | Job churn, rapid cycling |
 | Resource Cleanup | ✓ | ✓ | TTL, completion cleanup |
 
 ---
 
-## Shared Test Helpers
+## Test Helpers
 
-**File:** `helpers.go`
+Each suite has its own helpers.
 
-Common utilities for both K8s and CF tests:
+`k8s/helpers_test.go`:
 
-- `K8sTestHelper`: Generates unique namespaces and manages test counters
-- `CFTestHelper`: Generates unique spaces, apps, and tenant names
-- `WaitFor`: Generic polling function for async verification
-- `WaitForJobPhase`: K8s-specific job phase waiter
-- `WaitForTaskState`: CF-specific task state waiter
+- `K8sTestHelper`: Generates unique namespace names
+- `uniqueName`: Adds a suffix that differs for every run
+- `createForSpec`: Creates an object and deletes it when the spec ends
+- `deleteAndWait`: Deletes an object and waits until it is gone
+
+`k8s/suite_test.go`:
+
+- `waitForPhase`: Waits until a job reaches a phase
+
+`cf/helpers_test.go`:
+
+- `CFTestHelper`: Generates unique space and tenant names
+
+`cf/e2e_setup_test.go`:
+
+- `testSpace`: Returns a space in the test org, and creates it on a real CF
+- `pushApp`: Pushes an app and waits for staging
+- `WaitForTaskState`: Waits until a task reaches a state
 
 ---
 
@@ -368,30 +383,23 @@ var _ = Describe("My Feature", func() {
 	Describe("my test suite", func() {
 		var (
 			nsName string
-			ns     *corev1.Namespace
 			tenant *v1alpha1.Tenant
 		)
 
 		BeforeEach(func() {
-			testCounter++
-			nsName = fmt.Sprintf("my-feature-%d", testCounter)
-			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			testCounter = nextCounter(&testCounter)
+			nsName = uniqueName(fmt.Sprintf("my-feature-%d", testCounter))
+			createForSpec(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}})
 
 			tenant = &v1alpha1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("tenant-%d", testCounter)},
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName(fmt.Sprintf("my-tenant-%d", testCounter))},
 				Spec: v1alpha1.TenantSpec{
 					Namespace:     nsName,
 					IsolationTier: "shared",
 					MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
 				},
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-			_ = k8sClient.Delete(ctx, ns)
+			createForSpec(ctx, tenant)
 		})
 
 		It("should do something", func() {
@@ -399,7 +407,7 @@ var _ = Describe("My Feature", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "test-job", Namespace: nsName},
 				Spec: v1alpha1.AgentJobSpec{
 					TenantRef: tenant.Name,
-					Trigger:   v1alpha1.TriggerSpec{Type: "event"},
+					Trigger:   v1alpha1.TriggerSpec{Type: "manual"},
 					Agents: []v1alpha1.AgentRoleSpec{
 						{Role: "worker", Image: "busybox:latest", MaxReplicas: 1},
 					},
@@ -407,7 +415,7 @@ var _ = Describe("My Feature", func() {
 					TTLAfterCompletion: 60,
 				},
 			}
-			Expect(k8sClient.Create(ctx, job)).To(Succeed())
+			createForSpec(ctx, job)
 
 			Eventually(func(g Gomega) {
 				updated := &v1alpha1.AgentJob{}
@@ -437,18 +445,15 @@ func waitForPhase(t GinkgoTInterface, ctx context.Context, name, namespace, phas
 
 #### K8s Test Best Practices
 
-**Use unique namespaces** - Avoid test conflicts:
+**Use unique names** - Specs run in parallel processes, so a counter alone isn't unique. `uniqueName` adds a suffix for the run and the process, and the counter tells the specs apart:
 ```go
-testCounter++
-nsName := fmt.Sprintf("my-test-%d", testCounter)
+testCounter = nextCounter(&testCounter)
+nsName := uniqueName(fmt.Sprintf("my-test-%d", testCounter))
 ```
 
-**Clean up resources** - Always delete in `AfterEach`:
+**Clean up resources** - Create them with `createForSpec`, which deletes them when the spec ends. This includes Tenants, which are not removed with their namespace:
 ```go
-AfterEach(func() {
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
-	_ = k8sClient.Delete(ctx, ns)
-})
+createForSpec(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}})
 ```
 
 **Use Eventually for async checks** - Don't use `time.Sleep`:
@@ -458,7 +463,7 @@ Eventually(func(g Gomega) {
 }).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 ```
 
-**Label resources properly**:
+**Find agent Pods by label** - Muto sets these labels on them; don't set them yourself:
 ```yaml
 metadata:
   labels:
@@ -524,7 +529,7 @@ var _ = Describe("My CF Feature", func() {
 })
 ```
 
-#### Available CF Globals (from `e2e_setup_test.go`)
+#### Available CF Globals (from `suite_test.go`, `helpers_test.go` and `e2e_setup_test.go`)
 
 ```go
 var (
@@ -558,8 +563,8 @@ BeforeEach(func() {
 
 **Generate unique names** - Use the helper:
 ```go
-spaceName := cfHelper.NextSpace()   // Generates "muto-test-1", "muto-test-2", etc.
-tenantName := cfHelper.NextTenant() // Generates "tenant-1", "tenant-2", etc.
+spaceName := cfHelper.NextSpace()   // e.g. "muto-test-1000001"
+tenantName := cfHelper.NextTenant() // e.g. "tenant-1000002", from the same counter
 ```
 
 **Use Docker images** - Always specify images:
@@ -621,7 +626,7 @@ Describe("K8s Multi-Agent Coordination")
 docker ps | grep k3s
 
 # Increase timeout
-ginkgo -timeout 30m ./test/integration/k8s
+go run github.com/onsi/ginkgo/v2/ginkgo -tags=integration -timeout 30m ./test/integration/k8s
 ```
 
 **Check pod status:**
@@ -632,7 +637,7 @@ Eventually(func(g Gomega) {
 		client.InNamespace(nsName),
 	)).To(Succeed())
 	for _, pod := range podList.Items {
-		Logf("Pod %s: %s", pod.Name, pod.Status.Phase)
+		GinkgoWriter.Printf("Pod %s: %s\n", pod.Name, pod.Status.Phase)
 	}
 }).Should(Succeed())
 ```
@@ -654,7 +659,7 @@ curl -k $CF_E2E_API_URL/v3/organizations
 ```bash
 taskState, err := cfCluster.Client.GetTask(ctx, task.GUID)
 Expect(err).NotTo(HaveOccurred())
-Logf("Task state: %s", taskState.State)
+GinkgoWriter.Printf("Task state: %s\n", taskState.State)
 ```
 
 ---
@@ -671,7 +676,7 @@ docker ps | grep k3s
 make test-integration-k8s 2>&1 | tail -100
 
 # Run single test
-ginkgo -v --focus="lifecycle" ./test/integration/k8s
+go run github.com/onsi/ginkgo/v2/ginkgo -tags=integration -v --focus="lifecycle" ./test/integration/k8s
 ```
 
 ### CF Tests Use the Mock
@@ -687,7 +692,7 @@ echo $CF_E2E_API_URL
 Tests have default timeouts. To increase:
 ```bash
 # K8s: Increase pod startup timeout
-ginkgo -timeout 30m ./test/integration/k8s
+go run github.com/onsi/ginkgo/v2/ginkgo -tags=integration -timeout 30m ./test/integration/k8s
 
 # CF: Increase the suite timeout
 make test-integration-cf CF_TEST_TIMEOUT=30m

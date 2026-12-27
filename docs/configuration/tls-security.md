@@ -9,7 +9,7 @@ Muto has no TLS or mTLS layer of its own, no admission webhooks, and no cert-man
 - **Kubernetes RBAC** - real, via static Helm-templated manifests.
 - **Metrics endpoint** - plain HTTP, no TLS, no authentication.
 - **CloudFoundry API calls** - whatever TLS the `CF_API_URL` endpoint itself provides; no app-level TLS configuration.
-- **Message bus connections** - no TLS/SASL support implemented (see [Message Bus Setup](./message-bus-setup.md)).
+- **Message bus connections** - none from Muto itself; your agents make them. Muto's optional Go packages for NATS and Kafka support a username and password, but no TLS (see [Message Bus Setup](./message-bus-setup.md#using-mutos-go-packages-in-an-agent)).
 
 If you need TLS between components, it has to come from outside Muto: a service mesh, an Ingress/Gateway TLS termination point, or NetworkPolicy-based network isolation.
 
@@ -35,6 +35,8 @@ The granted permissions (`deploy/helm/muto/templates/clusterrole.yaml`):
 | `""` (core) | `serviceaccounts` | get, list, watch, create, update, patch |
 | `rbac.authorization.k8s.io` | `roles`, `rolebindings` | get, list, watch, create, update, patch, delete |
 | `apps` | `statefulsets` | get, list, watch, create, update, patch, delete |
+
+These apply in every namespace, so protect the operator's `ServiceAccount` accordingly. The operator doesn't use the permissions for `serviceaccounts`, `roles`, `rolebindings` and `statefulsets`: it creates no per-tenant RBAC and no message bus. It has none for `secrets`, `services` and `deployments`, which is one reason why [dedicated A2A gateways](./multi-tenant-setup.md#a2a-gateway) don't work.
 
 For leader election, the chart also creates a `Role` and `RoleBinding` in the release namespace (`deploy/helm/muto/templates/leader-election-rbac.yaml`):
 
@@ -67,15 +69,17 @@ spec:
   - from:
     - namespaceSelector:
         matchLabels:
-          name: monitoring
+          kubernetes.io/metadata.name: monitoring   # the namespace of your Prometheus
     ports:
     - protocol: TCP
       port: 8080
 ```
 
+This needs a network plugin that supports network policies.
+
 ## Secrets
 
-Muto reads CF credentials (`CF_API_URL`, `CF_USERNAME`, `CF_PASSWORD`) as plain environment variables - it doesn't fetch them from Vault or any secret backend itself. Source them from a Kubernetes `Secret` rather than inlining them in a Deployment manifest:
+Muto reads CF credentials (`CF_API_URL`, `CF_USERNAME`, `CF_PASSWORD`) as plain environment variables - it doesn't fetch them from Vault or any secret backend itself. If the operator runs on Kubernetes, source them from a `Secret` rather than inlining them in a Deployment manifest:
 
 ```bash
 kubectl create secret generic muto-cf-credentials \
@@ -83,6 +87,8 @@ kubectl create secret generic muto-cf-credentials \
   --from-literal=password='secure-password' \
   -n muto-system
 ```
+
+In a Deployment you write yourself, refer to it like this:
 
 ```yaml
 env:
@@ -98,12 +104,23 @@ env:
       key: password
 ```
 
+The Helm chart can't do this: its `env` values are plain strings, which end up in the Deployment and in Helm's release data. Leave `env.CF_USERNAME` and `env.CF_PASSWORD` empty, and add the references to the installed Deployment:
+
+```bash
+kubectl set env deployment/muto-operator -n muto-system \
+  --from=secret/muto-cf-credentials --prefix=CF_
+```
+
+With `MUTO_PLATFORM=cf`, the operator may restart until the credentials are there. Check them again after a `helm upgrade`.
+
+If the operator runs on CloudFoundry, set them with `cf set-env` instead of in the manifest.
+
 An external secret manager (Vault, External Secrets Operator, etc.) can populate that same `Secret` - Muto itself has no opinion on how the `Secret` gets its values, it just reads them as env vars like any other.
 
 ## Known Limitations
 
-- No admission webhooks (validating or mutating) exist. Resource validation happens in the reconcilers, not at admission time.
-- No mTLS between the operator and spawned agents, or between the operator and the message bus.
+- No admission webhooks (validating or mutating) exist. The API server checks resources against the CRD schemas only; anything else, such as a job in the wrong namespace, is accepted and then not run.
+- No mTLS for agents. The operator doesn't connect to them, and connections between agents are up to your images.
 - No cert-manager integration or certificate rotation - there's nothing issuing certificates to rotate.
 - The metrics endpoint has no TLS or authentication; network-level restriction is the only mitigation today.
 
@@ -111,4 +128,5 @@ An external secret manager (Vault, External Secrets Operator, etc.) can populate
 
 - [Monitoring and Observability](../operations/monitoring-observability.md) - metrics endpoint exposure and its known limitations
 - [Environment Variables](./environment-variables.md) - Core and platform configuration variables
-- [Message Bus Setup](./message-bus-setup.md) - NATS/Kafka connection configuration
+- [Multi-Tenant Setup](./multi-tenant-setup.md) - what separates tenants, and what you add yourself
+- [Message Bus Setup](./message-bus-setup.md) - running a message bus for your agents

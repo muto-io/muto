@@ -5,7 +5,7 @@ Welcome to the muto project! This guide will help you understand how our team is
 ## Table of Contents
 
 1. [Team Structure Overview](#team-structure-overview)
-2. [Code Ownership & CODEOWNERS](#code-ownership--codeowners)
+2. [Code Ownership and CODEOWNERS](#code-ownership-and-codeowners)
 3. [Understanding Dependabot](#understanding-dependabot)
 4. [Team Responsibilities](#team-responsibilities)
 5. [Review Process](#review-process)
@@ -69,30 +69,30 @@ Teams are not siloed-ownership is cumulative:
 - DevOps Team reviews infrastructure, CI/CD, and deployment changes
 - Docs Team reviews documentation changes across all areas
 
-When a change affects multiple domains, expect review from all relevant teams. All reviewers listed in CODEOWNERS must approve before merge.
+When a change affects multiple domains, expect review from all relevant teams. GitHub requires one approving review before merge. It doesn't require that review to come from a code owner.
 
-## Code Ownership & CODEOWNERS
+## Code Ownership and CODEOWNERS
 
-The `.github/CODEOWNERS` file defines who must review changes to specific parts of the codebase. When you open a pull request, GitHub automatically requests reviews from the designated owners.
+The `.github/CODEOWNERS` file defines who owns specific parts of the codebase. When you open a pull request, GitHub automatically requests reviews from the designated owners.
 
 ### Understanding CODEOWNERS Syntax
 
 ```
-# Default owners (required for all PRs)
+# Default owners, for paths no later pattern matches
 * @muto-io/maintainers
 
-# Directory-specific owners (in addition to defaults)
+# Directory-specific owners (these replace the default)
 platform/ @muto-io/maintainers @muto-io/platform-team
 platform/k8s/ @muto-io/maintainers @muto-io/platform-team @muto-io/k8s-team
 ```
 
-Each line specifies a path pattern and the team(s) who must review changes to that area. Multiple teams can be listed-all must approve.
+Each line specifies a path pattern and the team(s) that own it. For each file, only the last matching pattern counts, so a line repeats every team that should be requested.
 
 ### Current Ownership Structure
 
-The table below shows the main ownership areas. **Note:** All teams listed are required reviewers-there is no hierarchy. Additionally, CODEOWNERS defines many specific patterns beyond these main areas (security files, specific reconcilers, Docker config, etc.).
+The table below shows the main ownership areas. **Note:** GitHub requests a review from every team listed. Additionally, CODEOWNERS defines many specific patterns beyond these main areas (security files, specific reconcilers, Docker config, etc.).
 
-| Area | Required Reviewers |
+| Area | Requested Reviewers |
 |------|---|
 | `platform/` | Maintainers, Platform Team |
 | `platform/k8s/` | Maintainers, Platform Team, K8s Team |
@@ -107,12 +107,12 @@ The table below shows the main ownership areas. **Note:** All teams listed are r
 
 ### CODEOWNERS Best Practices
 
-1. **All reviewers are equal**: When a code owner is requested, all listed teams have equal authority. All must approve before merge-there's no hierarchy
-2. **Respect required reviews**: Code owners are not suggestions; their approval is required by GitHub
+1. **All reviewers are equal**: All listed teams have equal authority-there's no hierarchy
+2. **Wait for the right reviewers**: GitHub doesn't enforce a code owner's approval, so check that the teams owning your change have reviewed it before you merge
 3. **Proactive communication**: If you need quick review, comment on the PR explaining urgency or blocking items
 4. **Know your domain**: If you're a code owner, review promptly during business hours (within 4 hours target)
 5. **Update CODEOWNERS thoughtfully**: Changes to CODEOWNERS themselves require maintainer approval and team discussion
-6. **Check path specificity**: More specific paths override broader ones (e.g., `platform/k8s/` overrides `platform/`)
+6. **Check pattern order**: The last matching pattern wins (e.g., `platform/k8s/` comes after `platform/` and overrides it)
 7. **Understand the full scope**: CODEOWNERS defines many specific patterns (security files, reconcilers, Docker config, etc.) beyond the main areas. Check the full file for your changes
 
 ### Finding Current CODEOWNERS
@@ -129,18 +129,19 @@ Dependabot automatically scans our dependencies for security vulnerabilities and
 - **Opens PRs** with dependency updates weekly (Monday mornings UTC, see `.github/dependabot.yml`)
 - **Groups updates** to reduce PR noise and review overhead (e.g., all testing libraries together)
 - **Provides context** including changelogs and release notes
-- **Auto-merges** certain safe updates (patch and minor versions)
+
+Dependabot doesn't merge anything itself. A [workflow](../development/cicd.md#dependabot-workflow-githubworkflowsdependabot-auto-mergeyaml) approves its patch and minor updates and turns on auto-merge for them.
 
 ### Dependabot PR Workflow
 
 When Dependabot opens a PR:
 
 1. **Automated checks run**: CI/CD pipeline tests the update
-2. **Required reviewers approve**: CODEOWNERS review based on affected files
-3. **Merge decision**: 
-   - Patch and minor versions → auto-merge if tests pass
-   - Major versions → manual review and approval needed
-   - Security updates → fast-tracked for immediate merge
+2. **The workflow decides by the versions in the title**:
+    - Patch and minor versions → approved by the workflow, with auto-merge (squash) turned on. GitHub merges the PR once the branch requirements are met
+    - Major versions → manual review and merge
+    - Grouped updates, whose title names no versions, and versions that aren't in the form `1.2.3` → manual review and merge
+3. **Security updates** follow the same rules; there is no faster path for them
 
 ### Handling Dependabot PRs
 
@@ -312,7 +313,7 @@ Every change to muto goes through a structured review process to ensure quality,
    ↓
 3. Contributors resolve feedback
    ↓
-4. All required reviewers approve
+4. A reviewer approves
    ↓
 5. All checks pass (CI, security, linting)
    ↓
@@ -335,7 +336,7 @@ Every change to muto goes through a structured review process to ensure quality,
 
 **"Can you add tests?"**
 - Run existing tests locally: `make test-unit`
-- Add a new test case to `test/` matching the pattern
+- Add a unit test next to the code, or an integration test to `test/integration/`, matching the pattern
 - Verify the test fails without your change, passes with it
 
 **"Does this need docs?"**
@@ -382,7 +383,7 @@ When you encounter a situation that needs attention beyond your immediate team, 
 
 #### Level 3: Architecture Review
 **Situation**: Major architectural decision, new system design, or policy change
-**Action**: Create a GitHub discussion or schedule architecture review meeting
+**Action**: Create a GitHub issue or schedule architecture review meeting
 **Expected Response**: Within 1-2 business days
 **Examples**:
 - "We want to completely rewrite the platform abstraction"
@@ -488,9 +489,8 @@ Once escalated:
   - Get clarity on team norms
 
 - [ ] **Set up your code editor**: Match team style preferences
-  - Check `.editorconfig` file
-  - Install linters for your language
-  - Configure to auto-format on save
+  - Configure `goimports` to format on save, see `docs/development/style.md`
+  - Install `golangci-lint`
 
 ### Ongoing: Stay Connected
 

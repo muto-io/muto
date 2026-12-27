@@ -41,27 +41,30 @@ spec:
             properties:
               isolationTier:
                 description: |-
-                  IsolationTier controls how strictly this tenant is isolated from others.
-                  shared: tenant shares the controller's message bus infrastructure.
-                  dedicated: tenant gets its own message bus instance (NATS or Kafka StatefulSet).
+                  IsolationTier is shared or dedicated. It is accepted but not acted on:
+                  dedicated isolates a tenant no more than shared does. On CF, isolation is set
+                  for the whole operator with CF_ISOLATION_TIER.
                 enum:
                 - shared
                 - dedicated
                 type: string
               messageBus:
-                description: MessageBus configures which message bus implementation
-                  and mode to use.
+                description: |-
+                  MessageBus says which message bus the tenant's agents use. The operator runs
+                  no NATS or Kafka broker. Always set it: a Tenant without it never becomes
+                  ready.
                 properties:
                   dedicated:
                     description: |-
-                      Dedicated provisions a per-tenant message bus instance in the tenant namespace.
-                      Only applicable when the parent Tenant has isolationTier: dedicated.
+                      Dedicated, with type a2a, asks for a gateway in the tenant namespace,
+                      whatever the isolationTier. It does not work at present: such a Tenant never
+                      becomes ready and can block all other Tenants. Ignored for nats and kafka.
                     type: boolean
                   type:
                     description: |-
-                      Type selects the message bus implementation.
-                      nats: NATS JetStream - lightweight, low-latency, suited for simple agent tasks.
-                      kafka: Apache Kafka - high-throughput, durable, suited for complex pipelines.
+                      Type is the message bus implementation.
+                      a2a: agent Pods get the MUTO_A2A_GATEWAY and MUTO_A2A_TOKEN variables.
+                      nats and kafka: accepted but not acted on.
                     enum:
                     - nats
                     - kafka
@@ -83,8 +86,8 @@ spec:
             properties:
               ready:
                 description: |-
-                  Ready is true once the tenant namespace and RBAC have been provisioned
-                  and the message bus (if dedicated) is running.
+                  Ready is true once the tenant namespace exists. No RBAC, quotas, network
+                  policies or message broker are created.
                 type: boolean
             type: object
         type: object

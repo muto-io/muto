@@ -191,7 +191,7 @@ kubectl get agentjobs -n tenant-a
 
 ## Working with the Resources
 
-`kubectl explain` shows the fields and types that your cluster accepts. Some of its descriptions are out of date: they promise a message bus of its own for the `dedicated` tier, RBAC for each Tenant, tenant-prefixed topics and `cron`/`event` triggers, none of which exists. Go by this page for what a field does.
+`kubectl explain` shows the fields and types that your cluster accepts. This page says more about what the operator does with each field.
 
 ```bash
 # The schema your cluster has

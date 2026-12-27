@@ -54,8 +54,6 @@ kubectl get agentjobs -n agents-my-tenant
 kubectl explain agentjob.spec.agents
 ```
 
-Some descriptions that `kubectl explain` prints are out of date: they promise a message bus of its own for the `dedicated` tier, RBAC for each Tenant, tenant-prefixed topics and `cron`/`event` triggers, none of which exists. Go by the CRD Type Reference.
-
 [:octicons-book-24: **CRD Type Reference**](../api-reference/crd-types.md) - every field, and what the operator does with it
 
 [:octicons-file-24: **openapi.yaml**](./openapi.yaml) - the same schemas as OpenAPI 3.0 components

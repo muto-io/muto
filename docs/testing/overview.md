@@ -169,6 +169,7 @@ make kind-up
 - The suites already share one cluster per run
 - `make test-integration-k8s` and `make test-integration-cf` run specs in parallel
 - `make test-profile` shows the slowest specs ([Test Profiling](./test-profiling.md))
+- [Performance Baselines](./performance-baselines.md) for job start times and their limits
 
 ## Continuous Integration
 

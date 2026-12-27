@@ -82,9 +82,23 @@ Builds and deploys documentation to GitHub Pages.
 
 **Output:** Deployed to `muto-io.github.io/muto`
 
+### Security Workflow (`.github/workflows/security.yml`)
+
+Runs on pull requests and pushes to `main`, and every Monday.
+
+| Job | Checks | Fails when |
+|-----|--------|------------|
+| CodeQL | Go, Python and workflow code | The job only analyzes. GitHub's code scanning check reports new alerts on the pull request. |
+| Go vulnerabilities | `govulncheck` on dependencies and the standard library | The code calls anything with a known vulnerability (`govulncheck` has no severity levels). |
+| Image scan | Trivy on the operator and MCP images | There is a high or critical finding that has a fix. |
+
+CodeQL and Trivy results show up in the Security tab, and `govulncheck` writes to the job log. Snyk is not used.
+
+A standard library finding is usually fixed by raising the `go` version in `go.mod`.
+
 ### CI Failure Notify Workflow (`.github/workflows/ci-failure-notify.yaml`)
 
-Posts failures and recoveries of `CI`, `E2E Tests`, `Release` and the Pages build to Slack.
+Posts failures and recoveries of `CI`, `E2E Tests`, `Security`, `Release` and the Pages build to Slack.
 
 **Triggers:**
 - `workflow_run` completion of the workflows above (pull-request runs are skipped)

@@ -465,6 +465,8 @@ kubectl top pods -n tenant-a -l muto.io/job=parallel-processing
 
 ## Next Steps
 
+- [Message Bus Patterns](./examples/messaging-patterns.md): publish and subscribe, request and reply, dead letters
+- [Error Handling and Recovery](./examples/error-handling.md)
 - **[Scheduling Agent Jobs](./scheduling-agent-jobs.md)** - Job configuration details
 - **[Best Practices](./best-practices.md)** - Optimize workflow performance
 - **[Examples](./examples/multi-agent-workflow.md)** - See complex workflow example

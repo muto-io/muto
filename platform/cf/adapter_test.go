@@ -602,3 +602,30 @@ func TestSpawnAgentLongTaskName(t *testing.T) {
 		}
 	}
 }
+
+func TestSpawnAgentUnknownOrgStartsNoTask(t *testing.T) {
+	mock, adapter := setupMock()
+	spec := imageSpec("busybox:1")
+	spec.TenantRef = "ghost"
+
+	_, err := adapter.SpawnAgent(context.Background(), spec)
+	if err == nil || !strings.Contains(err.Error(), "get org") {
+		t.Fatalf("expected an org lookup error, got %v", err)
+	}
+	if mock.pushCalls != 0 || mock.taskCalls != 0 {
+		t.Errorf("expected no push and no task, got %d and %d", mock.pushCalls, mock.taskCalls)
+	}
+}
+
+func TestSpawnAgentUnknownSpaceStartsNoTask(t *testing.T) {
+	mock, adapter := setupMock()
+	delete(mock.spaces, "org-acme:muto-agents")
+
+	_, err := adapter.SpawnAgent(context.Background(), imageSpec("busybox:1"))
+	if err == nil || !strings.Contains(err.Error(), "get space") {
+		t.Fatalf("expected a space lookup error, got %v", err)
+	}
+	if mock.pushCalls != 0 || mock.taskCalls != 0 {
+		t.Errorf("expected no push and no task, got %d and %d", mock.pushCalls, mock.taskCalls)
+	}
+}

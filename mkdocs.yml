@@ -55,6 +55,7 @@ nav:
       - E2E Tests: testing/e2e-tests.md
       - Running Tests Locally: testing/running-locally.md
       - Test Profiling: testing/test-profiling.md
+      - Performance Baselines: testing/performance-baselines.md
   - Deployment:
       - Kubernetes: deployment/k8s.md
       - CloudFoundry: deployment/cf.md
@@ -62,10 +63,20 @@ nav:
   - Configuration:
       - Environment Variables: configuration/environment-variables.md
       - Reconcilers: configuration/reconciler-config.md
+  - Examples:
+      - Simple Job: usage/examples/simple-job.md
+      - Multi-Agent Workflow: usage/examples/multi-agent-workflow.md
+      - Custom Reconciler: usage/examples/custom-reconciler.md
+      - Error Handling: usage/examples/error-handling.md
+      - Message Bus Patterns: usage/examples/messaging-patterns.md
+      - External Systems: usage/examples/external-systems.md
+      - ETL with Error Recovery: usage/examples/etl-pipeline.md
+      - Search Indexing: usage/examples/search-indexing.md
   - Operations:
       - CI/CD Health: operations/ci-health.md
       - Monitoring & Observability: operations/monitoring-observability.md
       - Performance Tuning: operations/performance-tuning.md
+      - Security & Compliance: operations/security-compliance.md
       - Backup & Recovery: operations/backup-recovery.md
       - Troubleshooting: operations/troubleshooting.md
       - FAQs: operations/faqs.md

@@ -92,6 +92,9 @@ jobs:
           MUTO_USE_EXISTING_CLUSTER: "true"
         timeout-minutes: 10
 
+      - name: Verify K8s specs ran
+        run: make verify-specs SUITE=k8s
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7
@@ -119,12 +122,12 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # CF on kind (v0.27.0): https://github.com/cloudfoundry/k8s-deployment
+      # CF on kind (v0.27.0 plus the login wait fix, unreleased): https://github.com/cloudfoundry/k8s-deployment
       # Keep "ref" and the action on the same commit, or it deploys main.
       - name: Set up Cloud Foundry on kind
-        uses: cloudfoundry/k8s-deployment/.github/actions/setup-cf@8d77d5b770a20e9c8793e21e38091ada3fdb14a8
+        uses: cloudfoundry/k8s-deployment/.github/actions/setup-cf@4fcf233f64c2ce796b08809d41a5409098ab523f
         with:
-          ref: 8d77d5b770a20e9c8793e21e38091ada3fdb14a8
+          ref: 4fcf233f64c2ce796b08809d41a5409098ab523f
           install-optional-components: false
         timeout-minutes: 30
 
@@ -142,6 +145,9 @@ jobs:
           # CC_ADMIN_PASSWORD is exported by the setup-cf step.
           CF_E2E_PASSWORD: ${{ env.CC_ADMIN_PASSWORD }}
         timeout-minutes: 22
+
+      - name: Verify CF specs ran
+        run: make verify-specs SUITE=cf
 
       # Port 443 goes through a Docker proxy that pod status does not show.
       - name: Show Cloud Foundry diagnostics

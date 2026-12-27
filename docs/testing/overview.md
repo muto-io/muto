@@ -189,5 +189,6 @@ All tests must pass before merging to main.
 - **[Integration Tests](./integration-tests.md)** - Integration test guide
 - **[E2E Tests](./e2e-tests.md)** - End-to-end tests
 - **[Running Tests Locally](./running-locally.md)** - Local testing setup
+- **[E2E Skip Conditions](./e2e-skip-conditions.md)** - When specs skip, and how to check they ran
 
 ---

@@ -13,19 +13,22 @@ type AgentFleet struct {
 }
 
 type AgentFleetSpec struct {
-	// TenantRef is the name of the Tenant that owns this fleet.
+	// TenantRef is accepted but not acted on.
 	TenantRef string `json:"tenantRef"`
-	// JobRefs lists the names of AgentJob resources that belong to this fleet.
-	// Fleet-level operations (e.g. cancel) apply to all listed jobs.
+	// JobRefs lists AgentJobs in the fleet's namespace to count. The fleet does
+	// not start, cancel or delete them.
 	JobRefs []string `json:"jobRefs,omitempty"`
 }
 
 type AgentFleetStatus struct {
-	// TotalJobs is the total number of AgentJobs in this fleet.
+	// TotalJobs is the number of jobs in jobRefs that exist. The counts are
+	// updated only when the fleet changes, so they can be out of date.
 	TotalJobs int32 `json:"totalJobs,omitempty"`
-	// RunningJobs is the number of AgentJobs currently in Running phase.
+	// RunningJobs is the number of those jobs in Running phase, as of the last
+	// change to the fleet.
 	RunningJobs int32 `json:"runningJobs,omitempty"`
-	// CompletedJobs is the number of AgentJobs in Succeeded or Failed phase.
+	// CompletedJobs is the number of those jobs in Succeeded or Failed phase, as
+	// of the last change to the fleet.
 	CompletedJobs int32 `json:"completedJobs,omitempty"`
 }
 

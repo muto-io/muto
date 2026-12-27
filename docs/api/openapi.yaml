@@ -14,9 +14,6 @@ info:
     kubectl explain agentjob.spec.agents
     kubectl explain tenant.spec.isolationTier
     ```
-
-    Some descriptions that kubectl explain prints are out of date. Where they
-    differ from the ones in this file, go by this file.
   version: v1alpha1
   license:
     name: Apache-2.0

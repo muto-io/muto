@@ -39,13 +39,13 @@ spec:
             properties:
               jobRefs:
                 description: |-
-                  JobRefs lists the names of AgentJob resources that belong to this fleet.
-                  Fleet-level operations (e.g. cancel) apply to all listed jobs.
+                  JobRefs lists AgentJobs in the fleet's namespace to count. The fleet does
+                  not start, cancel or delete them.
                 items:
                   type: string
                 type: array
               tenantRef:
-                description: TenantRef is the name of the Tenant that owns this fleet.
+                description: TenantRef is accepted but not acted on.
                 type: string
             required:
             - tenantRef
@@ -53,17 +53,21 @@ spec:
           status:
             properties:
               completedJobs:
-                description: CompletedJobs is the number of AgentJobs in Succeeded
-                  or Failed phase.
+                description: |-
+                  CompletedJobs is the number of those jobs in Succeeded or Failed phase, as
+                  of the last change to the fleet.
                 format: int32
                 type: integer
               runningJobs:
-                description: RunningJobs is the number of AgentJobs currently in Running
-                  phase.
+                description: |-
+                  RunningJobs is the number of those jobs in Running phase, as of the last
+                  change to the fleet.
                 format: int32
                 type: integer
               totalJobs:
-                description: TotalJobs is the total number of AgentJobs in this fleet.
+                description: |-
+                  TotalJobs is the number of jobs in jobRefs that exist. The counts are
+                  updated only when the fleet changes, so they can be out of date.
                 format: int32
                 type: integer
             type: object

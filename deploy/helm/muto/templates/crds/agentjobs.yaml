@@ -64,8 +64,8 @@ spec:
                       type: string
                     maxReplicas:
                       description: |-
-                        MaxReplicas caps the number of concurrent instances for this agent role.
-                        Defaults to 1 if unset.
+                        MaxReplicas is the number of agents started for this entry. All of them are
+                        started at once. Defaults to 1 if unset.
                       format: int32
                       minimum: 1
                       type: integer
@@ -80,34 +80,31 @@ spec:
                 minItems: 1
                 type: array
               messageBus:
-                description: MessageBus configures the message bus topic for agent
-                  communication.
+                description: MessageBus holds the message bus topic passed to the
+                  agents.
                 properties:
                   topic:
                     description: |-
-                      Topic is the message bus topic prefix for agent-to-agent communication.
-                      Automatically namespaced to tenant.<tenantRef>.<topic> at runtime.
+                      Topic is passed unchanged to agent Pods as MUTO_MESSAGEBUS_TOPIC. No tenant
+                      prefix is added and there is no default. It is not passed on CF.
                     type: string
                 type: object
               tenantRef:
                 description: |-
-                  TenantRef is the name of the Tenant that owns this job.
-                  The AgentJob must be created in the namespace defined by that Tenant.
+                  TenantRef is the name of the Tenant that owns this job. No agents are
+                  started unless the job is in that Tenant's spec.namespace.
                 type: string
               trigger:
-                description: Trigger defines what initiates this agent job.
+                description: 'Trigger is accepted but not acted on: every job starts
+                  right away, once.'
                 properties:
                   source:
-                    description: |-
-                      Source is the trigger origin - a message bus topic URL for event triggers,
-                      or a cron expression for cron triggers.
+                    description: Source is accepted but not acted on.
                     type: string
                   type:
                     description: |-
-                      Type specifies how this job is triggered.
-                      event: triggered by an incoming message on the source topic.
-                      cron: triggered on a schedule (source is a cron expression).
-                      manual: triggered explicitly via the API or MCP tool.
+                      Type is event, cron or manual. It is accepted but not acted on: every job
+                      starts right away, once. Use manual.
                     enum:
                     - event
                     - cron
@@ -132,8 +129,9 @@ spec:
           status:
             properties:
               activeAgents:
-                description: ActiveAgents is the count of currently running agent
-                  instances.
+                description: |-
+                  ActiveAgents is the number of agents started. It is not reduced as agents
+                  finish, and is removed when the job finishes.
                 format: int32
                 type: integer
               agentIDs:
@@ -166,11 +164,13 @@ spec:
               phase:
                 description: |-
                   Phase is the current lifecycle phase of the AgentJob.
-                  Pending: job created, agents not yet spawned.
-                  Running: agents are active.
-                  Succeeded: all agents completed successfully.
-                  Failed: one or more agents failed.
-                  Terminating: cleanup in progress.
+                  Empty: the operator has not accepted the job, for example because its Tenant
+                  does not exist or has another namespace.
+                  Pending: agents are being created.
+                  Running: all agents were created.
+                  Succeeded: every agent finished successfully.
+                  Failed: every agent finished and at least one failed.
+                  Terminating: ttlAfterCompletion has passed and agents are being deleted.
                 enum:
                 - Pending
                 - Running

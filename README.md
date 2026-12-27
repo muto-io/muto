@@ -306,7 +306,7 @@ kubectl explain tenant.spec.isolationTier
 kubectl explain agentfleet.spec.jobRefs
 ```
 
-Some of these descriptions are out of date. They say that `isolationTier: dedicated` gives a tenant its own message bus, that a ready Tenant has RBAC, that job topics are prefixed with the tenant, and that `cron` and `event` triggers act. None of this happens. Go by the [CRD Type Reference](docs/api-reference/crd-types.md).
+The [CRD Type Reference](docs/api-reference/crd-types.md) says more about what the operator does with each field.
 
 ---
 

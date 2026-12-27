@@ -1,20 +1,11 @@
 # API Types Reference
 
-This page provides an overview of Muto API types and schemas. For detailed specifications, see the complete reference documentation.
+Muto defines three Kubernetes custom resources, all in `muto.io/v1alpha1`. This page shows a minimal example of each; the [CRD Type Reference](../api-reference/crd-types.md) describes every field.
 
-## Type Categories
+## Tenant
 
-### Core Resource Types
+Names a tenant and the namespace its jobs run in. Cluster-scoped.
 
-Muto defines several Kubernetes Custom Resource Definitions (CRDs) for managing agent workloads:
-
-- **Tenant** - A logical boundary with isolated compute, messaging, and RBAC
-- **AgentJob** - A unit of agent work to be scheduled
-- **AgentFleet** - Groups related AgentJobs for coordinated operations
-
-### Type Structures
-
-#### Tenant Type
 ```yaml
 apiVersion: muto.io/v1alpha1
 kind: Tenant
@@ -22,70 +13,59 @@ metadata:
   name: my-tenant
 spec:
   namespace: agents-my-tenant
-  isolationTier: dedicated
+  isolationTier: shared
   messageBus:
     type: nats
 ```
 
-**Fields:**
-- `namespace`: Kubernetes namespace for this tenant's agents
-- `isolationTier`: `shared` or `dedicated` message bus isolation
-- `messageBus.type`: Message bus implementation (nats, kafka, rabbitmq)
+- `namespace`: created by the operator if it doesn't exist
+- `isolationTier`: `shared` or `dedicated`; required, but not acted on
+- `messageBus.type`: `nats`, `kafka` or `a2a`; only `a2a` has an effect
 
-#### AgentJob Type
+## AgentJob
+
+Runs one or more agents to completion. Lives in its Tenant's `spec.namespace`.
+
 ```yaml
 apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
   name: example-job
+  namespace: agents-my-tenant
 spec:
   tenantRef: my-tenant
   trigger:
     type: manual
   agents:
     - role: coordinator
-      image: myregistry/coordinator:latest
-      maxReplicas: 1
+      image: registry.example.com/coordinator:v1.0.0
 ```
 
-**Fields:**
-- `tenantRef`: Reference to the parent Tenant
-- `trigger.type`: `event`, `cron`, or `manual`
-- `agents`: List of agent specifications
+- `tenantRef`: name of the Tenant
+- `trigger.type`: `manual`, `cron` or `event`; `cron` and `event` are accepted but not acted on, so every job starts right away
+- `agents`: the agents to start, all at once
 
-#### AgentFleet Type
+## AgentFleet
+
+Counts the state of a list of `AgentJob`s in its own namespace.
+
 ```yaml
 apiVersion: muto.io/v1alpha1
 kind: AgentFleet
 metadata:
   name: my-fleet
+  namespace: agents-my-tenant
 spec:
   tenantRef: my-tenant
   jobRefs:
-    - job-1
-    - job-2
+    - example-job
 ```
 
-**Fields:**
-- `tenantRef`: Reference to the parent Tenant
-- `jobRefs`: List of AgentJob references
+- `tenantRef`: name of the Tenant; required, but not acted on
+- `jobRefs`: names of the jobs to count
 
-## Type Versions
+## See Also
 
-| Type | Version | Status | Stability |
-|------|---------|--------|-----------|
-| Tenant | `muto.io/v1alpha1` | Alpha | Unstable |
-| AgentJob | `muto.io/v1alpha1` | Alpha | Unstable |
-| AgentFleet | `muto.io/v1alpha1` | Alpha | Unstable |
-
-## Detailed Reference
-
-For complete field specifications, validation rules, and detailed examples, see:
-
-[:octicons-book-24: **CRD Type Reference**](../api-reference/crd-types.md) - Complete Kubernetes CRD schemas with all fields and validation rules
-
-## Related Documentation
-
-- **[Message API Types](../api-reference/message-api.md)** - Message structure and headers
-- **[Webhook API Reference](../api-reference/webhook-api.md)** - Why no webhook mechanism exists yet
-- **[Architecture Documentation](../architecture/)** - Design and concepts behind the types
+- [CRD Type Reference](../api-reference/crd-types.md) - all fields, status and behavior
+- [Reconcilers](./reconcilers.md) - what the operator does with each kind
+- [OpenAPI schemas](./openapi.yaml)

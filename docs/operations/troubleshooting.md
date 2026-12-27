@@ -2,622 +2,444 @@
 
 Common issues in Muto deployments and how to diagnose and resolve them.
 
+The commands assume the release `muto-operator` in the namespace `muto-system`. Some need `jq`.
+
 ## Diagnostic Workflow
 
-When troubleshooting issues, follow this systematic approach:
+```bash
+# 1. Is the operator running?
+kubectl get pods -n muto-system
 
+# 2. Are the Tenants ready?
+kubectl get tenants -o custom-columns=NAME:.metadata.name,NAMESPACE:.spec.namespace,READY:.status.ready
+
+# 3. In which phase are the jobs?
+kubectl get agentjobs -A
+
+# 4. What does the operator report?
+kubectl logs -n muto-system deployment/muto-operator --tail=-1 | grep '"level":"error"'
+
+# 5. What happens to a job's agents?
+kubectl describe pods -n <tenant-namespace> -l muto.io/job=<job-name>
 ```
-1. Check operator health
-   ↓
-2. Verify cluster/platform connectivity
-   ↓
-3. Check job status and events
-   ↓
-4. Examine logs for errors
-   ↓
-5. Verify configuration
-   ↓
-6. Check resource availability
+
+A job's status contains no error messages, and the operator emits no events for its resources. Errors of the operator are in its log, errors of agents in their Pods.
+
+With several operator replicas, only the leader logs reconcile errors. To see the logs of all replicas:
+
+```bash
+kubectl logs -n muto-system -l app.kubernetes.io/name=muto --prefix --tail=-1
 ```
 
 ## Operator Issues
 
 ### Operator Pod Not Starting
 
-**Symptoms:**
-- Pod status: `CrashLoopBackOff`, `ImagePullBackOff`, or `Error`
-- No logs or immediate crash
-
-**Diagnosis:**
-
 ```bash
-# Check pod status
 kubectl get pods -n muto-system
+kubectl describe pods -n muto-system -l app.kubernetes.io/name=muto
 
-# Describe pod for events
-kubectl describe pod -n muto-system <pod-name>
-
-# View logs
-kubectl logs -n muto-system <pod-name>
+# If the container has restarted
+kubectl logs -n muto-system deployment/muto-operator --previous
 ```
 
-**Solutions:**
+**`ImagePullBackOff`**
 
-**Case 1: ImagePullBackOff**
+Check the image that the Deployment uses:
+
 ```bash
-# Verify image exists and is accessible
-docker pull muto-operator:latest
-
-# Check image pull secrets
-kubectl get secrets -n muto-system
-
-# If using private registry, verify secret
-kubectl create secret docker-registry regcred \
-  --docker-server=myregistry.com \
-  --docker-username=user \
-  --docker-password=pass \
-  -n muto-system
+kubectl get deployment muto-operator -n muto-system \
+  -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
 ```
 
-**Case 2: Insufficient Resources**
+The tag must exist in the registry; there are no version tags such as `v0.1.0` yet. For a private registry, the chart needs `imagePullSecrets`: see [Create Image Pull Secrets](../deployment/kubernetes/install.md#step-2-create-image-pull-secrets-if-using-private-registry).
+
+**`Pending`**
+
+No node has room for the Pod. The events in the output of `kubectl describe` say what is missing.
+
+**`CrashLoopBackOff`**
+
+| Message in the log | Cause |
+|---|---|
+| `invalid logging configuration` | `MUTO_LOG_LEVEL` or `MUTO_LOG_FORMAT` has an [unknown value](../configuration/environment-variables.md#muto_log_level) |
+| `unknown MUTO_PLATFORM value` | Must be `k8s` or `cf` |
+| `unable to create CF client` | With `MUTO_PLATFORM=cf`: a CF variable is missing or `CF_API_URL` is wrong, or the CF API can't be reached. Wrong credentials may only show up as errors when a job starts |
+| `unable to load kubeconfig` | The operator runs outside a cluster and has no kubeconfig |
+
+If the last state of the container is `OOMKilled`, [raise the memory limit](#operator-uses-too-much-memory).
+
+The operator is configured only through environment variables, which the chart sets from your Helm values. To see them:
+
 ```bash
-# Check node resources
-kubectl describe nodes
-
-# Check operator resource requests
-kubectl get deployment -n muto-system muto-operator -o yaml
-
-# If insufficient, increase node resources or reduce replica count
-kubectl scale deployment muto-operator -n muto-system --replicas=1
+kubectl set env deployment/muto-operator -n muto-system --list   # shows CF_PASSWORD in plain text
 ```
 
-**Case 3: Configuration Error**
+Correct a wrong value in your `values.yaml`, and [upgrade the release](../deployment/kubernetes/install.md#upgrade-muto).
+
+### Operator Running but Nothing Happens
+
+Check that one replica is the leader. The holder must be a Pod that is running:
+
 ```bash
-# Check environment variables
-kubectl env deployment/muto-operator -n muto-system
-
-# Verify ConfigMaps and Secrets
-kubectl get configmaps -n muto-system
-kubectl get secrets -n muto-system
-
-# Check ConfigMap content
-kubectl get cm muto-config -n muto-system -o yaml
+kubectl get lease muto-operator.muto.io -n muto-system -o jsonpath='{.spec.holderIdentity}{"\n"}'
 ```
 
-### Operator Running but Not Processing Jobs
+If Tenants don't become ready but jobs of existing Tenants run, see [Tenants don't become ready](#tenant-is-not-ready).
 
-**Symptoms:**
-- Operator pod is running
-- Jobs stay in Pending state indefinitely
-- No progress in agent execution
-
-**Diagnosis:**
+If the log shows `forbidden`, the operator lacks permissions:
 
 ```bash
-# Check operator logs
-kubectl logs -n muto-system deployment/muto-operator -f
-
-# Check reconciler status
-kubectl get agentjobs
-
-# Describe a pending job
-kubectl describe agentjob <job-name>
+kubectl auth can-i list agentjobs.muto.io --all-namespaces \
+  --as=system:serviceaccount:muto-system:muto-operator
 ```
 
-**Solutions:**
+The answer must be `yes`. The chart creates the permissions unless `rbac.create` is `false`.
 
-**Case 1: Reconciler Not Running**
-```bash
-# Check if reconciler is enabled
-kubectl logs -n muto-system deployment/muto-operator | grep -i reconciler
+## Tenant Issues
 
-# Check for errors in reconciliation loop
-kubectl logs -n muto-system deployment/muto-operator | grep -i "error"
-
-# Follow logs (verbosity is fixed; there is no debug level yet)
-kubectl logs -n muto-system deployment/muto-operator -f
-```
-
-**Case 2: Scheduler Issues**
-```bash
-# Check scheduler logs
-kubectl logs -n muto-system deployment/muto-operator | grep -i scheduler
-```
-
-**Case 3: Message Bus Not Connected**
-```bash
-# Test message bus connectivity
-kubectl run -it --image=busybox --rm curl -- \
-  sh -c "nc -zv nats 4222"
-
-# Check message bus configuration
-kubectl logs -n muto-system deployment/muto-operator | grep -i "message.*bus\|nats\|kafka"
-
-# Verify credentials
-kubectl get secret muto-message-bus -n muto-system -o yaml
-```
-
-## Job Execution Issues
-
-### Jobs Stuck in Pending State
-
-**Symptoms:**
-- Job phase: `Pending`
-- No Pod created on cluster
-- Hours have passed
-
-**Diagnosis:**
+### Tenant Is Not Ready
 
 ```bash
-# Check job status
-kubectl get agentjob <job-name> -o json | jq '.status'
-
-# Check events
-kubectl describe agentjob <job-name> | grep -A 20 Events:
-
-# Check scheduler logs
-kubectl logs -n muto-system deployment/muto-operator | grep <job-name>
-```
-
-**Solutions:**
-
-**Case 1: Invalid Job Specification**
-```bash
-# Validate job YAML
-kubectl apply -f job.yaml --dry-run=client
-
-# Check for missing required fields
-kubectl get agentjob <job-name> -o yaml | grep -E "tenantRef|agents"
-
-# Common issues:
-# - Missing tenantRef
-# - Invalid agent image
-# - Unsupported trigger type
-# - TTL in wrong format
-```
-
-**Case 2: Tenant Not Found**
-```bash
-# Verify tenant exists
-kubectl get tenants
-
-# Check tenant status
 kubectl get tenant <tenant-name> -o yaml
+kubectl logs -n muto-system deployment/muto-operator --tail=-1 | grep '"controller":"tenant"'
+```
 
-# Check if tenant namespace exists
-kubectl get namespace <tenant-namespace>
+- **`spec.messageBus` is missing**: The schema allows this, but the operator can't process such a Tenant. Set `messageBus.type`, for example to `nats`.
+- **`messageBus.type` is `a2a` and `dedicated` is `true`**: This doesn't work at present, and **can block all other Tenants**. See [A2A gateway](../configuration/multi-tenant-setup.md#a2a-gateway) for the way out, which includes restarting the operator.
 
-# If missing, create tenant
+If no Tenant becomes ready, look for one of the second kind:
+
+```bash
+kubectl get tenants -o json \
+  | jq -r '.items[] | select(.spec.messageBus.type == "a2a" and .spec.messageBus.dedicated) | .metadata.name'
+```
+
+### Deleted Tenant Stays in `Terminating`
+
+This happens to every deleted Tenant, because of a known problem with its finalizer. [Remove the finalizer yourself](../api-reference/crd-types.md#deletion).
+
+## Job Issues
+
+### Job Has No Phase
+
+The operator hasn't accepted the job. Its `tenantRef` doesn't exist, or the job isn't in that Tenant's namespace:
+
+```bash
+kubectl get agentjobs -A \
+  -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,TENANT:.spec.tenantRef,PHASE:.status.phase
+kubectl get tenants -o custom-columns=NAME:.metadata.name,NAMESPACE:.spec.namespace
+```
+
+If the Tenant is missing, create it. The operator retries by itself, with growing pauses:
+
+```bash
 kubectl apply -f - <<EOF
-apiVersion: muto.io/v1
+apiVersion: muto.io/v1alpha1
 kind: Tenant
 metadata:
-  name: <tenant-name>
+  name: tenant-a
 spec:
-  namespace: <tenant-namespace>
+  namespace: tenant-a
+  isolationTier: shared
+  messageBus:
+    type: nats
 EOF
 ```
 
-**Case 3: Resource Quota Exceeded**
-```bash
-# Check tenant's resource quota
-kubectl describe tenant <tenant-name>
+If the job is in the wrong namespace, delete it and create it in the right one; a namespace can't be changed.
 
-# Check current usage
-kubectl top pods -n <tenant-namespace>
+If no new job gets a phase, the operator isn't [working](#operator-running-but-nothing-happens).
 
-# Check ResourceQuota
-kubectl get resourcequota -n <tenant-namespace>
+### Job Stays `Pending`
 
-# Increase quota if needed
-kubectl edit resourcequota -n <tenant-namespace>
-```
-
-### Jobs Fail Immediately
-
-**Symptoms:**
-- Job phase: `Failed`
-- Agent exits with non-zero code
-- Minimal logs
-
-**Diagnosis:**
+An agent can't be created. The operator's log says why:
 
 ```bash
-# Check job status
-kubectl describe agentjob <job-name>
-
-# Check agent logs
-kubectl logs job/<job-name>-<agent-name>
-
-# Check pod events
-kubectl describe pod <pod-name>
+kubectl logs -n muto-system deployment/muto-operator --tail=-1 | grep '"name":"<job-name>"' | tail -5
 ```
 
-**Solutions:**
+| Message contains | Cause |
+|---|---|
+| `exceeded quota` | The `ResourceQuota` of the namespace is used up |
+| `failed quota` ... `must specify` | The namespace has a quota on CPU or memory, and Muto sets no requests on agent Pods. Add a [`LimitRange`](../configuration/multi-tenant-setup.md#what-you-still-have-to-set-up-yourself) with defaults |
+| `violates PodSecurity` | The namespace enforces the `restricted` standard, which [rejects agent Pods](../architecture/security-model.md#pod-security) |
+| `is still terminating` | The Pod of an earlier job with the same name is being deleted. Wait. If it doesn't go away, check whether its [node is lost](./backup-recovery.md#a-lost-node) |
+| `already exists with label` | Another job's Pod has the same name. Rename the job or the role |
+| `Invalid value` | The job name, tenant name or a role isn't [valid in a Pod](../api-reference/crd-types.md#spec_1) |
 
-**Case 1: Invalid Container Image**
-```bash
-# Verify image exists
-docker pull <image>:<tag>
-
-# Check image pull secrets (if using private registry)
-kubectl get secrets -n <namespace>
-
-# Test image locally
-docker run <image>:<tag> /bin/sh -c "echo test"
-```
-
-**Case 2: Agent Process Crashed**
-```bash
-# Get exit code
-kubectl logs <pod-name> | tail -20
-
-# Common exit codes:
-# 1: General error
-# 127: Command not found
-# 137: Out of Memory (SIGKILL)
-# 139: Segmentation fault (SIGSEGV)
-
-# Increase resource limits if OOM
-kubectl edit agentjob <job-name>
-# Modify spec.agents[].resources.limits.memory
-```
-
-**Case 3: Dependency Not Available**
-```bash
-# Check agent logs for specific errors
-kubectl logs <pod-name> | grep -i "error\|failed\|panic"
-
-# Verify environment variables are set
-kubectl set env pods/<pod-name> --list
-
-# Check mounted volumes
-kubectl describe pod <pod-name> | grep -A 10 "Mounts:"
-```
-
-### Jobs Timeout
-
-**Symptoms:**
-- Job runs but exceeds timeout
-- Phase: `Failed` with timeout message
-- Agent process still running after timeout
-
-**Diagnosis:**
+For quotas:
 
 ```bash
-# Check job timeout setting
-kubectl get agentjob <job-name> -o yaml | grep timeout
-
-# Check how long agent actually runs
-kubectl logs <pod-name> --timestamps=true | tail -20
-
-# Calculate actual duration
-# Start time: first log timestamp
-# End time: last log timestamp
+kubectl describe resourcequota -n <tenant-namespace>
 ```
 
-**Solutions:**
+On Cloud Foundry, a job also stays `Pending` while CF stages the image of a role, and when the tenant's [org or space doesn't exist](../configuration/multi-tenant-setup.md#cloudfoundry-isolation).
 
-**Case 1: Legitimate Long-Running Job**
+### Job Stays `Running`
+
+`Running` means that all agents were created, not that they have started.
+
 ```bash
-# Increase timeout
-kubectl patch agentjob <job-name> --type=merge \
-  -p '{"spec":{"timeout":"600s"}}'
-
-# Rebuild job with new timeout
-kubectl delete agentjob <job-name>
-kubectl apply -f job-with-longer-timeout.yaml
+kubectl get pods -n <tenant-namespace> -l muto.io/job=<job-name>
+kubectl describe pods -n <tenant-namespace> -l muto.io/job=<job-name>
 ```
 
-**Case 2: Job Hanging**
+- **`ImagePullBackOff`**: Wrong image, or the namespace's `default` ServiceAccount has no `imagePullSecrets` for a private registry
+- **`Pending`**: No node has room
+- **`CreateContainerConfigError`**: For a tenant of type `a2a`, the Secret `muto-a2a-token` [is missing](../api-reference/crd-types.md#a2a-tenants)
+- **`Running`**: The agent hasn't exited. Look at its log
+- **`Terminating`** for more than a minute: The Pod's [node may be lost](./backup-recovery.md#a-lost-node)
+
+A job has no maximum run time, and Muto doesn't stop an agent that hangs. To stop the job, delete it. This also deletes its Pods and their logs, so save the logs first:
+
 ```bash
-# Check if process is actually running
-kubectl describe pod <pod-name>
-
-# Check process state
-kubectl exec <pod-name> -- ps aux
-
-# Kill hanging process
-kubectl exec <pod-name> -- kill -9 <pid>
-
-# Restart job with better error handling
+kubectl logs -n <tenant-namespace> -l muto.io/job=<job-name> --prefix --tail=-1 > job.log
 ```
+
+Check that `job.log` has the output of every agent. If the command reports an error, for example because a container never started, the file can be incomplete. Then save the log of each Pod on its own with `kubectl logs -n <tenant-namespace> <pod-name>`.
+
+When you have the logs you need:
+
+```bash
+kubectl delete agentjob <job-name> -n <tenant-namespace>
+```
+
+To keep it from happening again, [limit the run time in the agent](../usage/scheduling-agent-jobs.md#timeouts).
+
+### Job Fails
+
+Find the agents that failed, then look at their Pods, which are named `<job>-<role>` or `<job>-<role>-<index>`:
+
+```bash
+kubectl get agentjob <job-name> -n <tenant-namespace> -o json | jq '.status.agentResults'
+kubectl logs -n <tenant-namespace> <pod-name>
+kubectl get pod -n <tenant-namespace> <pod-name> \
+  -o jsonpath='{.status.containerStatuses[0].state.terminated}{"\n"}'
+```
+
+| Exit code | Usual cause |
+|---|---|
+| 1 | An error in the agent; see its log |
+| 126, 127 | The image's entrypoint can't be run or wasn't found |
+| 137 | Killed. With the reason `OOMKilled`, it used more memory than its limit |
+| 139 | Segmentation fault |
+
+- **Out of memory**: An `AgentJob` has no resource fields. Raise the default limit in the [`LimitRange`](../usage/best-practices.md#setting-requests-and-limits) of the namespace; it applies to new Pods.
+- **The Pod is gone**: An agent whose Pod was deleted or evicted before it finished counts as failed.
+- **Missing settings**: Muto passes agents only [a few variables](../configuration/environment-variables.md#injected-into-agent-containers). To see those of a Pod:
+
+    ```bash
+    kubectl set env pod/<pod-name> -n <tenant-namespace> --list
+    ```
+
+Muto doesn't restart failed agents. To run the job again, see [Retries](../usage/scheduling-agent-jobs.md#retries).
+
+### Deleted Job Stays in `Terminating`
+
+The operator deletes the job's agents first, so it has to be running. Check it, and look in its log for the job's name.
 
 ## Message Bus Issues
 
-### Message Bus Connection Failures
-
-**Symptoms:**
-- Logs show "connection refused" or "timeout"
-- Agents cannot publish/subscribe
-- Inter-agent communication fails
-
-**Diagnosis:**
+The operator doesn't connect to a message bus; your agents do. Look for connection errors in the logs of the agents.
 
 ```bash
-# Check message bus pod status
-kubectl get pods -n message-bus-namespace
+# The topic that the agent received
+kubectl get pod <pod-name> -n <tenant-namespace> \
+  -o jsonpath='{.spec.containers[0].env[?(@.name=="MUTO_MESSAGEBUS_TOPIC")].value}{"\n"}'
 
-# Test connectivity
-kubectl run -it --image=busybox --rm -- \
-  nc -zv message-bus-host 4222
+# Can Pods of this namespace reach the bus? Example for NATS in the namespace messaging
+kubectl run bus-test -n <tenant-namespace> --rm -it --restart=Never --image=busybox:1.36 \
+  -- nc -zv -w 3 nats.messaging 4222
 
-# Check message bus logs
-kubectl logs -n message-bus-namespace <message-bus-pod>
+# Network policies that might be in the way
+kubectl get networkpolicies -A
 ```
 
-**Solutions:**
+- **The connection fails**: Check that the bus is running, and the address your agents use. Muto doesn't pass them one.
+- **Authentication fails**: Check the credentials in your agents. Muto has no setting for them.
+- **Messages don't arrive**: Muto publishes none itself. Check that sender and receiver use the same topic, and that the receiver was ready before the message was sent. With Muto's own Go packages, see [their limits](../configuration/message-bus-setup.md#using-mutos-go-packages-in-an-agent).
 
-**Case 1: Message Bus Pod Down**
+## Kubernetes
+
+### `no matches for kind "AgentJob"`
+
+The CRDs aren't installed, or the manifest has the wrong `apiVersion`; only `muto.io/v1alpha1` exists.
+
 ```bash
-# Restart message bus
-kubectl delete pod -n message-bus-namespace <pod-name>
-
-# Or scale deployment
-kubectl scale deployment nats -n message-bus-namespace --replicas=3
-
-# Verify startup
-kubectl logs -n message-bus-namespace -f deployment/nats
+kubectl get crd | grep muto.io
 ```
 
-**Case 2: Network Connectivity Issue**
+If they are missing, see [CRDs not registered](../deployment/kubernetes/install.md#crds-not-registered).
+
+### `unknown field` or `strict decoding error`
+
+The manifest has a field that doesn't exist. This lists the real ones:
+
 ```bash
-# Check network policy
-kubectl get networkpolicies -n muto-system
-
-# Verify DNS resolution
-kubectl exec <pod> -- nslookup nats.message-bus-namespace
-
-# Test port access
-kubectl port-forward svc/nats 4222:4222 -n message-bus-namespace
-# Then test locally: nc -zv localhost 4222
+kubectl explain agentjob.spec --recursive
 ```
 
-**Case 3: Authentication Failure**
+### `forbidden` When You Create a Job
+
+Your own account lacks the permission:
+
 ```bash
-# Check credentials
-kubectl get secret muto-message-bus -n muto-system -o yaml
-
-# Verify they match message bus configuration
-kubectl describe statefulset nats -n message-bus-namespace | grep -i auth
-
-# Update credentials if needed
-kubectl create secret generic muto-message-bus \
-  --from-literal=username=newuser \
-  --from-literal=password=newpass \
-  -n muto-system --dry-run=client -o yaml | kubectl apply -f -
+kubectl auth can-i create agentjobs.muto.io -n <tenant-namespace>
 ```
 
-## Platform-Specific Issues
+An administrator can grant it for this namespace with a Role:
 
-### Kubernetes-Specific
-
-#### CRD Not Recognized
-
-**Symptoms:**
-- Error: `no matches for kind "AgentJob"`
-- Cannot create AgentJob resources
-
-**Solution:**
 ```bash
-# Install or reinstall CRDs
-kubectl apply -f config/crd/
-
-# Verify CRDs installed
-kubectl get crd | grep muto
-
-# Check CRD schema
-kubectl explain agentjob
+kubectl create role agentjob-editor -n <tenant-namespace> \
+  --verb=get,list,watch,create,delete --resource=agentjobs.muto.io
+kubectl create rolebinding agentjob-editor -n <tenant-namespace> \
+  --role=agentjob-editor --user=<user>
 ```
 
-#### RBAC Permission Denied
+Whoever can create jobs can [run any image](../architecture/security-model.md#access-control) in the namespace. Don't solve permission problems with `cluster-admin`.
 
-**Symptoms:**
-- Error: `forbidden: User cannot create AgentJobs`
-- Logs show authorization errors
+## Cloud Foundry
 
-**Solution:**
+### Operator
+
 ```bash
-# Check current RBAC
-kubectl get rolebindings -n muto-system
-kubectl get clusterrolebindings | grep muto
-
-# Grant permissions
-kubectl create rolebinding muto-admin \
-  --clusterrole=cluster-admin \
-  --serviceaccount=muto-system:muto-operator \
-  -n muto-system
+cf app muto-operator
+cf logs muto-operator --recent
 ```
 
-### CloudFoundry-Specific
+The operator reads the CF API address and credentials from [environment variables](../configuration/environment-variables.md#cf_api_url-cf_username-cf_password), not from bound services. After you change one with `cf set-env`, run `cf restart muto-operator`.
 
-#### Service Instance Not Binding
+### Tasks Fail or Don't Start
 
-**Symptoms:**
-- Error: `service instance not found`
-- Cannot authenticate to CloudFoundry
+Agents are tasks of runner apps in the tenant's space:
 
-**Solution:**
 ```bash
-# List available services
-cf services
-
-# Create service instance if missing
-cf create-service nats shared-vm muto-nats
-
-# Bind service
-cf bind-service muto-operator muto-nats
-
-# Restart app
-cf restart muto-operator
+cf target -o <org> -s <space>
+cf apps
+cf tasks <runner-app>
+cf logs <runner-app> --recent
 ```
 
-#### Task Deployment Fails
+- **Every agent needs a `command`** on Cloud Foundry.
+- **Quota exceeded**: Find the quota with `cf space <space>` and `cf org <org>`, and its limits with `cf space-quota <quota>` or `cf org-quota <quota>`. To raise the total memory: `cf update-space-quota <quota> -m 10G`. A quota applies to every space that uses it.
+- **The image isn't staged**: Docker apps need `cf enable-feature-flag diego_docker`. See [Agent runner apps](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md#agent-runner-apps).
 
-**Symptoms:**
-- Task fails to start on CloudFoundry
-- Memory or disk quota exceeded
+## Reading the Operator's Log
 
-**Solution:**
+The operator logs one JSON object per line, unless `MUTO_LOG_FORMAT` is `console`:
+
 ```bash
-# Check space quota
-cf space-quota <space-name>
+# Errors, readable
+kubectl logs -n muto-system deployment/muto-operator --tail=-1 \
+  | jq -rR 'fromjson? | select(.level == "error") | "\(.controller) \(.namespace)/\(.name): \(.error)"'
 
-# View current usage
-cf org-users
-
-# Increase quota if needed
-cf update-space-quota <quota-name> --memory 512M --instances 10
+# Everything about one job
+kubectl logs -n muto-system deployment/muto-operator --tail=-1 | grep '"name":"<job-name>"'
 ```
 
-## Log Analysis for Debugging
+The operator logs only errors of a job, not its phases. For the times, look at `startedAt` and `completedAt` in the job's status. More filters are in [Monitoring and Observability](./monitoring-observability.md#filtering-logs).
 
-### Finding Errors in Logs
+`MUTO_LOG_LEVEL=debug` adds messages of the Kubernetes libraries. Set it in your Helm values under `env`.
 
-```bash
-# Show only errors
-kubectl logs -n muto-system deployment/muto-operator | grep -i error
+## Performance
 
-# Show errors with context (3 lines before and after)
-kubectl logs -n muto-system deployment/muto-operator | grep -i error -B 3 -A 3
-
-# Show specific job's errors
-kubectl logs -n muto-system deployment/muto-operator | grep "job-abc123" | grep -i error
-```
-
-### Tracing a Job Through Logs
+### Operator Uses Too Much CPU
 
 ```bash
-# Get all log entries for a job
-export JOB_NAME=job-abc123
-kubectl logs -n muto-system deployment/muto-operator | grep "$JOB_NAME"
-
-# Show timeline
-kubectl logs -n muto-system deployment/muto-operator | grep "$JOB_NAME" | grep -E "Scheduled|Running|Completed|Failed"
-
-# Show with timestamps
-kubectl logs -n muto-system deployment/muto-operator --timestamps=true | grep "$JOB_NAME"
-```
-
-## Performance Diagnostics
-
-### High CPU Usage
-
-**Diagnosis:**
-```bash
-# Check CPU usage
-kubectl top pods -n muto-system
-
-# Find hot reconcilers
-kubectl logs -n muto-system deployment/muto-operator | grep -i "duration" | sort -t= -k3 -rn | head -5
-```
-
-**Solutions:**
-
-Reconcile intervals and concurrency are fixed. If the operator is throttled, raise its CPU limit:
-
-```bash
-kubectl edit deployment -n muto-system muto-operator
-# Modify spec.template.spec.containers[0].resources.limits.cpu
-```
-
-### High Memory Usage
-
-**Diagnosis:**
-```bash
-# Check memory usage
 kubectl top pods -n muto-system
 ```
 
-**Solutions:**
-```bash
-# Increase memory limits
-kubectl edit deployment -n muto-system muto-operator
-# Modify spec.template.spec.containers[0].resources.limits.memory
+Reconcile intervals and concurrency are fixed. The load grows with the number of running agents, which are checked every 5 seconds. If the CPU limit slows the operator down, raise it in your `values.yaml`:
+
+```yaml
+resources:
+  limits:
+    cpu: "1"
 ```
 
-To remove finished jobs sooner, set `spec.ttlAfterCompletion` (seconds) on your `AgentJob`s.
+Then [upgrade the release](../deployment/kubernetes/install.md#upgrade-muto). A change made with `kubectl edit` is lost with the next upgrade.
+
+### Operator Uses Too Much Memory
+
+Raise `resources.limits.memory` in the same way; the default is `128Mi`. The operator keeps all Tenants, jobs and fleets in memory, so set [`ttlAfterCompletion`](../api-reference/crd-types.md#spec_1) on your jobs to have finished ones deleted.
+
+See [Performance Tuning](./performance-tuning.md).
 
 ## Recovery Procedures
 
-### Operator Restart
+### Restart the Operator
+
+Running agents continue during a restart:
 
 ```bash
-# Graceful restart
 kubectl rollout restart deployment/muto-operator -n muto-system
-
-# Wait for rollout to complete
 kubectl rollout status deployment/muto-operator -n muto-system
-
-# Verify operator is running
-kubectl logs -n muto-system deployment/muto-operator -f
 ```
 
-### Clear Job Queue
+### Delete Jobs by Phase
+
+Deleting a job deletes its Pods and their logs, and ends agents that are still running. `AgentJob` has no field selector for the phase, so list the jobs with `jq` first:
 
 ```bash
-# Delete pending jobs
-kubectl delete agentjob -n <namespace> --field-selector=status.phase=Pending
-
-# Delete failed jobs
-kubectl delete agentjob -n <namespace> --field-selector=status.phase=Failed
-
-# Delete all jobs (careful!)
-kubectl delete agentjob -n <namespace> --all
+kubectl get agentjobs -n <tenant-namespace> -o json \
+  | jq -r '.items[] | select(.status.phase == "Failed") | .metadata.name' > jobs-to-delete.txt
+cat jobs-to-delete.txt
 ```
 
-### Reset Tenant
+If the list is right:
 
 ```bash
-# Delete tenant (cascade deletes jobs)
-kubectl delete tenant <tenant-name>
-
-# Verify namespace deleted
-kubectl get namespace <tenant-namespace>
-
-# Recreate tenant
-kubectl apply -f - <<EOF
-apiVersion: muto.io/v1
-kind: Tenant
-metadata:
-  name: <tenant-name>
-spec:
-  namespace: <tenant-namespace>
-EOF
+xargs -r kubectl delete agentjob -n <tenant-namespace> < jobs-to-delete.txt
 ```
+
+### Recreate a Tenant
+
+Recreating a Tenant rarely helps: it is only a name and a namespace, and `kubectl apply` can change it in place. If you do need to, export it first:
+
+```bash
+kubectl get tenant <tenant-name> -o json | jq '{apiVersion, kind, spec, metadata: (.metadata
+  | {name, labels, annotations}
+  | del(.annotations["kubectl.kubernetes.io/last-applied-configuration"]?)
+  | with_entries(select(.value != null)))}' > tenant.json
+jq -e .spec.namespace tenant.json
+```
+
+The last command must print the Tenant's namespace. If it prints `null`, an error or nothing, stop here: the export failed.
+
+Then delete the Tenant and its finalizer, and apply it again:
+
+```bash
+kubectl delete tenant <tenant-name> --wait=false
+kubectl patch tenant <tenant-name> --type merge -p '{"metadata":{"finalizers":null}}'
+kubectl apply -f tenant.json
+```
+
+The namespace, the jobs and their Pods stay. To remove these too, see [Deleting a Tenant](../configuration/multi-tenant-setup.md#what-the-reconciler-does-on-delete); deleting the namespace **destroys everything in it**.
+
+For lost namespaces, CRDs or clusters, see [Backup and Recovery](./backup-recovery.md#recovering-from-failures).
 
 ---
 
 ## Getting Help
 
-If issues persist:
+If issues persist, collect diagnostics:
 
-1. **Collect diagnostics:**
-   ```bash
-   # Export cluster info
-   kubectl cluster-info dump --all-namespaces --output-directory=./cluster-info
-   
-   # Export operator logs
-   kubectl logs -n muto-system deployment/muto-operator > operator.log
-   
-   # Export job status
-   kubectl get agentjobs -o yaml > jobs.yaml
-   ```
+```bash
+kubectl version > versions.txt
+kubectl get deployment muto-operator -n muto-system \
+  -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}' >> versions.txt
+kubectl logs -n muto-system deployment/muto-operator --tail=1000 > operator.log
+kubectl get agentjob <job-name> -n <tenant-namespace> -o yaml > job.yaml
+kubectl describe pods -n <tenant-namespace> -l muto.io/job=<job-name> > pods.txt
+```
 
-2. **Consult documentation:**
-   - [Configuration Reference](../configuration/environment-variables.md)
-   - [Architecture Overview](../architecture/overview.md)
-   - [Monitoring and Observability](./monitoring-observability.md)
-
-3. **Open an issue:**
-   - Include cluster info dump
-   - Include operator logs (last 1000 lines)
-   - Include job YAML and status
-   - Describe expected vs. actual behavior
+Then open an [issue](https://github.com/muto-io/muto/issues) with these files and a description of the expected and actual behavior. Issues are public: remove credentials, internal host names and other confidential data first.
 
 ---
 
 **See Also:**
-- [Monitoring and Observability](./monitoring-observability.md) - Setting up metrics and logs
-- [Performance Tuning](./performance-tuning.md) - Optimizing for your workload
-- [Configuration Reference](../configuration/environment-variables.md) - All configuration options
+
+- [Monitoring and Observability](./monitoring-observability.md) - metrics and logs
+- [Performance Tuning](./performance-tuning.md) - what limits throughput
+- [Environment Variables](../configuration/environment-variables.md) - all configuration options

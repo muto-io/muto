@@ -2,120 +2,50 @@
 
 An Agent Job goes through a well-defined lifecycle from creation to completion. Understanding the state machine is essential for monitoring, debugging, and building reliable multi-agent workflows.
 
+This page describes `AgentJob` resources, which the operator runs. Jobs started through the [MCP server](../api-reference/mcp-tools.md) exist only in that server's memory and have a simpler lifecycle.
+
 ## Job State Machine
 
-Every agent job follows this state machine:
+The state of a job is its `status.phase`:
 
 ```
-                        ┌─────────────┐
-                        │   Pending   │
-                        └──────┬──────┘
-                               │
-                        ┌──────▼──────┐
-                   ┌───►│  Scheduled  │◄───┐
-                   │    └──────┬──────┘    │
-                   │           │          │
-                   │    ┌──────▼──────┐   │ (Retry)
-                   │    │   Running   │   │
-                   │    └──────┬──────┘   │
-                   │           │          │
-                   │    ┌──────▼────────┐ │
-                   └────┤   Completed   │─┘
-                        └───────────────┘
-                        
-       Alternative paths:
-                   ┌──────────────────────┐
-                   │      Cancelled       │
-                   └──────────────────────┘
-                   
-                   ┌──────────────────────┐
-                   │       Failed         │
-                   └──────────────────────┘
+(empty) ──► Pending ──► Running ──► Succeeded ──┐
+                           │                    ├─(TTL passed)─► Terminating ──► deleted
+                           └──────► Failed ─────┘
 ```
+
+A job never goes back to an earlier phase. There is no phase for a cancelled job: cancelling a job means deleting it, which works in every phase.
 
 ### State Definitions
 
+#### No phase
+The operator hasn't accepted the job. It stays like this while its Tenant doesn't exist, or if the job isn't in the Tenant's `spec.namespace`. The reason is only in the operator's log.
+
 #### Pending
-**Initial state** - Job created, waiting for scheduler to process.
+The operator has accepted the job and is creating its agents: a Pod for each on Kubernetes, a task for each on CloudFoundry.
 
-- Job CRD/API request received
-- Job validated (syntax, resource limits, image availability)
-- Job stored in persistent storage (etcd for K8s, database for CF)
-- Scheduler notified of new job
-- No execution has started yet
-
-Transitions:
-- -> **Scheduled**: Scheduler accepted job and allocated resources
-- -> **Cancelled**: User cancelled before scheduling
-- -> **Failed**: Validation failed (e.g., invalid image, missing fields)
-
-#### Scheduled
-**Transition state** - Resources allocated, platform-specific execution initiated.
-
-- Platform adapter accepted the job
-- Pod created (K8s) or Task queued (CF)
-- Agent container image pulled (if not cached)
-- Resources reserved but execution may not have started
-- Job ready to transition to Running when platform starts execution
-
-Transitions:
-- -> **Running**: Platform started executing the job
-- -> **Failed**: Platform rejected execution (insufficient resources, image not found)
-- -> **Cancelled**: User cancelled during scheduling
+- If an agent can't be created, the job stays `Pending` and the operator keeps trying. Agents that already exist are kept and reused
+- On CloudFoundry, the job also stays `Pending` while CF stages the image
 
 #### Running
-**Active state** - Agent container executing.
+All agents have been created.
 
-- Container started (entrypoint running)
-- Agent processing input
-- Agent may emit logs and metrics
-- Agent may publish to message bus
-- Still consuming CPU/memory
+- This doesn't mean that every container has started. A Pod may still wait for a node or for its image, and a Pod whose image can't be pulled keeps the job `Running`
+- The operator checks the agents every 5 seconds
+- When one agent fails, the others continue
 
-Transitions:
-- -> **Completed**: Agent exited successfully (exit code 0)
-- -> **Failed**: Agent exited with error (exit code non-zero) or timed out
-- -> **Scheduled**: Retrying (if retry policy allows)
-- -> **Cancelled**: User cancelled during execution
-
-#### Completed
-**Terminal state** - Agent finished successfully.
-
-- Container exited with code 0
-- All resources released (CPU, memory, I/O)
-- Results available (logs, output files, etc.)
-- Job recorded in history for audit trail
-- No further transitions
-
-**Final state** - Processing complete.
+#### Succeeded
+Every agent finished successfully: its container or task exited with code 0.
 
 #### Failed
-**Terminal state** - Agent execution failed.
+Every agent finished, and at least one failed.
 
-- Container exited with non-zero code, timeout, or platform error
-- Failure reason recorded:
-  - `ContainerExited(exitCode)` - Non-zero exit
-  - `Timeout` - Exceeded timeout threshold
-  - `OutOfMemory` - Killed due to memory limit
-  - `ImagePullError` - Could not pull container image
-  - `SchedulingError` - Platform couldn't schedule job
-- Resources released
-- Failure details available in job status
+- An agent fails when it exits with another code, or when its Pod or task is deleted before its result was recorded
+- The status says which agents failed, but not why. For the reason, look at the Pod or task
+- Failed agents and jobs aren't retried
 
-Transitions (if retry policy allows):
-- -> **Scheduled**: Will retry execution
-- **Final state** - If retries exhausted, job terminates
-
-#### Cancelled
-**Terminal state** - Job terminated by user or system.
-
-- User explicitly cancelled via API
-- System cancelled (e.g., tenant deleted)
-- Container killed (SIGTERM, then SIGKILL)
-- Resources cleaned up
-- May have partial results depending on when cancelled
-
-**Final state** - Job stopped before completion.
+#### Terminating
+`ttlAfterCompletion` seconds have passed since the job finished. The operator deletes the agents, then the job itself. Without a TTL, a finished job stays until you delete it.
 
 ### Agent Results
 
@@ -123,210 +53,107 @@ An `AgentJob` keeps the result of each finished agent in `status.agentResults`, 
 
 ## Detailed State Transitions
 
-### Pending -> Scheduled
-
-**Trigger:** Scheduler processes job and allocates resources
+### Pending -> Running
 
 ```
-Reconciliation Loop:
-1. Detect job in Pending state
-2. Run validation:
-   - Check image exists (or assume exists)
-   - Check tenant exists and has resources
-   - Check job spec is valid
-3. Call PlatformAdapter.CreateJob()
-   - K8s: Create Pod spec, submit to API server
-   - CF: Queue task with Cloud Controller
-4. If successful:
-   - Update job.Status.State = Scheduled
-   - Record job.Status.JobID (from platform)
-   - Update job.Status.ScheduledTime
-5. If failed:
-   - Update job.Status.State = Failed
-   - Record failure reason
+Reconciliation:
+1. Get the Tenant named in spec.tenantRef
+2. Check that the job is in the Tenant's namespace
+3. Set status.phase = Pending
+4. For each agent that doesn't exist yet: PlatformAdapter.SpawnAgent()
+   - K8s: create a Pod
+   - CF: start a task on the role's runner app
+5. If all agents exist:
+   - status.phase = Running
+   - status.startedAt, activeAgents, agentIDs, agentKeys
+6. If one couldn't be created:
+   - Record the agents that were, and try again later
 ```
 
-### Scheduled -> Running
+All agents start together. There is no ordering between roles.
 
-**Trigger:** Platform reports execution started
-
-```
-Event from platform:
-K8s: Pod phase changes to Running
-CF: Task state changes to RUNNING
-
-Reconciliation Loop:
-1. Watch event notifies of state change
-2. Job status updated:
-   - job.Status.State = Running
-   - job.Status.StartTime = now
-3. Begin collecting logs
-```
-
-### Running -> Completed
-
-**Trigger:** Platform reports successful execution
+### Running -> Succeeded or Failed
 
 ```
-Event from platform:
-K8s: Pod phase changes to Succeeded
-CF: Task state changes to SUCCEEDED
-
-Reconciliation Loop:
-1. Watch event notifies of completion
-2. Job status updated:
-   - job.Status.State = Completed
-   - job.Status.EndTime = now
-   - job.Status.ExitCode = 0
-3. Collect final logs
-4. Clean up resources (optional, K8s GC handles)
-5. Mark job as terminal
+Reconciliation, every 5 seconds:
+1. For each agent without a recorded result: PlatformAdapter.AgentStatus()
+   - K8s: Pod phase Succeeded or Failed, or Pod is gone (failed)
+   - CF: task state SUCCEEDED, FAILED or CANCELING (failed),
+     or task is gone (failed)
+2. Save new results in status.agentResults
+3. If all agents have finished:
+   - status.phase = Succeeded, or Failed if any agent failed
+   - status.completedAt = now
+   - status.activeAgents = 0
 ```
 
-### Running -> Failed
-
-**Trigger:** Platform reports execution failed
+### Succeeded or Failed -> deleted
 
 ```
-Event from platform:
-K8s: Pod phase changes to Failed or Unknown
-     Container exits with non-zero code
-CF: Task state changes to FAILED
-    Exit code available in task metadata
-
-Reconciliation Loop:
-1. Watch event notifies of failure
-2. Analyze failure reason:
-   - Container exit code
-   - Platform error message
-   - Resource constraints
-   - Timeout
-3. Job status updated:
-   - job.Status.State = Failed
-   - job.Status.FailureReason = specific cause
-   - job.Status.EndTime = now
-4. Check retry policy:
-   - If retries remaining and retryable:
-     - job.Status.State = Scheduled
-     - job.Status.RetryCount++
-     - Submit retry (goto Scheduled)
-   - Else:
-     - Job terminates in Failed state
+Reconciliation, once ttlAfterCompletion seconds have passed:
+1. status.phase = Terminating
+2. PlatformAdapter.TerminateAgent() for each agent
+3. Delete the AgentJob
 ```
 
-### Running -> Cancelled
+The Pods' logs are deleted with the Pods.
 
-**Trigger:** User requests cancellation
+### Cancellation
 
-```
-User action:
-kubectl delete agentjob/job-name  (K8s)
-cf cancel-task job-id             (CF API)
-
-Reconciliation Loop:
-1. Delete request observed
-2. Verify permission (RBAC, tenant ownership)
-3. Send termination signal:
-   - K8s: Delete Pod (triggers graceful shutdown)
-   - CF: Cancel task
-4. Wait for graceful period (default 30s, configurable)
-5. Force kill if needed:
-   - K8s: kubelet kills container after grace period
-   - CF: Task marked as FAILED
-6. Update job status:
-   - job.Status.State = Cancelled
-   - job.Status.EndTime = now
-   - job.Status.CancelledBy = username
-```
-
-### Scheduled/Running -> Scheduled (Retry)
-
-**Trigger:** Failure with retry policy enabled
-
-```
-Retry Policy:
-apiVersion: muto.io/v1
-kind: AgentJob
-spec:
-  retryPolicy:
-    maxRetries: 3
-    backoffSeconds: 5
-    backoffMultiplier: 2  # exponential: 5s, 10s, 20s
-
-Reconciliation Loop (on failure):
-1. Check job.Status.RetryCount < spec.RetryPolicy.MaxRetries
-2. Calculate backoff:
-   backoff = baseDelay * (multiplier ^ attemptNumber)
-3. Schedule retry after backoff
-4. Clear any failed Pod/Task
-5. Set job.Status.State = Scheduled
-6. Increment job.Status.RetryCount
-7. Next reconciliation will try again
-```
-
-## Lifecycle Events
-
-Each state transition is recorded as an event:
-
-```
-Event: JobPending
-  Time: 2026-09-03T10:30:00Z
-  Reason: JobCreated
-  Message: "Agent job created and ready for scheduling"
-
-Event: JobScheduled
-  Time: 2026-09-03T10:30:05Z
-  Reason: SchedulerAccepted
-  Message: "Job scheduled on Kubernetes, Pod: default/job-name-0"
-
-Event: JobRunning
-  Time: 2026-09-03T10:30:10Z
-  Reason: PodRunning
-  Message: "Agent container started successfully"
-
-Event: JobCompleted
-  Time: 2026-09-03T10:35:20Z
-  Reason: Succeeded
-  Message: "Agent exited with code 0"
-```
-
-Applications can watch these events:
+Cancel a job by deleting it, on both platforms:
 
 ```bash
-# Kubernetes
-kubectl get events --sort-by=.metadata.creationTimestamp
-kubectl describe agentjob job-name
-
-# Watch for state changes
-kubectl get agentjob job-name -w
+kubectl delete agentjob my-job -n tenant-a
 ```
+
+```
+Reconciliation:
+1. The finalizer muto.io/agentjob-cleanup holds the job back
+2. PlatformAdapter.TerminateAgent() for each agent
+   - K8s: delete the Pod; its container gets SIGTERM,
+     and SIGKILL after 30 seconds if it is still running
+   - CF: cancel the task
+3. Remove the finalizer; the job disappears
+```
+
+The job keeps its phase until it is gone, and nothing about it remains afterwards. If the operator isn't running, the job waits for it before it disappears.
+
+Don't cancel a job by deleting its Pods or by cancelling its CF tasks: the job then counts as `Failed`.
 
 ## Monitoring Job Lifecycle
 
 ### Status Queries
 
-Get current job status:
-
 ```bash
-# Kubernetes
-kubectl get agentjob job-name -o jsonpath='{.status.state}'
-# Output: Completed
+# Phase
+kubectl get agentjob my-job -n tenant-a -o jsonpath='{.status.phase}'
 
-kubectl get agentjob job-name -o json | jq '.status'
+# Full status
+kubectl get agentjob my-job -n tenant-a -o json | jq '.status'
 # Output:
 # {
-#   "state": "Completed",
-#   "jobId": "k8s-default-job-name-123",
-#   "scheduledTime": "2026-09-03T10:30:05Z",
-#   "startTime": "2026-09-03T10:30:10Z",
-#   "endTime": "2026-09-03T10:35:20Z",
-#   "exitCode": 0
+#   "agentIDs": ["tenant-a/my-job-processor"],
+#   "agentKeys": ["processor/0"],
+#   "agentResults": {"tenant-a/my-job-processor": "Succeeded"},
+#   "completedAt": "2026-09-03T10:35:20Z",
+#   "phase": "Succeeded",
+#   "startedAt": "2026-09-03T10:30:10Z"
 # }
+
+# Follow the phase
+kubectl get agentjob my-job -n tenant-a -w
+```
+
+The [CRD reference](../api-reference/crd-types.md#status_1) describes every status field. The status has no failure reasons, exit codes or conditions, and the operator emits no Kubernetes events for jobs. On Kubernetes, use the Pods for that:
+
+```bash
+# Exit codes, image pull errors and scheduling problems
+kubectl describe pods -n tenant-a -l muto.io/job=my-job
 ```
 
 ### Observability
 
-Job lifecycle transitions are recorded in the `AgentJob` status (`kubectl get agentjobs -w`). The operator exposes controller-runtime's reconcile metrics for the `agentjob` controller:
+The operator exposes controller-runtime's reconcile metrics for the `agentjob` controller:
 
 ```
 # AgentJob reconciliations by result
@@ -337,64 +164,33 @@ controller_runtime_reconcile_total{controller="agentjob",result="requeue_after"}
 controller_runtime_reconcile_time_seconds_count{controller="agentjob"} 7
 ```
 
-Job-level metrics (jobs by end state, job duration, running jobs per tenant - `muto_jobs_total`, `muto_job_duration_seconds`, `muto_agents_running`, `muto_job_queue_depth`) and structured JSON lifecycle log events are both available, along with OpenTelemetry tracing across the reconcile/scheduler/platform-adapter path. See [Monitoring and Observability](../operations/monitoring-observability.md).
+Job-level metrics (`muto_jobs_total`, `muto_job_duration_seconds`, `muto_agents_running`, `muto_job_queue_depth`) and OpenTelemetry tracing across the reconcile/scheduler/platform-adapter path are available too. See [Monitoring and Observability](../operations/monitoring-observability.md).
 
 ## Common Patterns
 
 ### Waiting for Completion
 
-Applications can wait for job completion by:
-- Polling the job status periodically
-- Watching for status change events
-- Using webhooks to be notified of state changes
+`status.completedAt` is set when a job finishes, whether it succeeded or failed:
 
-The most efficient approach is to watch events or subscribe to webhooks rather than polling the API continuously.
-
-### Handling Retries
-
-For transient failures, let Muto retry automatically:
-
-```yaml
-apiVersion: muto.io/v1
-kind: AgentJob
-metadata:
-  name: flaky-network-job
-spec:
-  agents:
-  - name: api-caller
-    image: myorg/api-caller:v1
-  retryPolicy:
-    maxRetries: 3
-    backoffSeconds: 5
-    backoffMultiplier: 2
-    retryableExitCodes: [1, 2]  # Retry on these codes
+```bash
+kubectl wait agentjob/my-job -n tenant-a \
+  --for=jsonpath='{.status.completedAt}' --timeout=1h
+kubectl get agentjob my-job -n tenant-a -o jsonpath='{.status.phase}'
 ```
 
-## Timeout and Cancellation
+Waiting for a field without giving a value needs a recent `kubectl`, such as 1.31. Programs can watch `AgentJob` resources through the Kubernetes API. Muto has no webhooks and sends no messages when a job changes.
 
-### Timeout
+### Retries
 
-Jobs have a maximum execution time:
+Muto retries its own work, such as creating a Pod, but never an agent that failed. Retry transient errors inside the agent, or submit the job again. See [Retries](../usage/scheduling-agent-jobs.md#retries).
 
-```yaml
-apiVersion: muto.io/v1
-kind: AgentJob
-spec:
-  agents:
-  - name: long-runner
-    image: myorg/runner:v1
-  timeout: 1h  # Kill if running longer than 1 hour
-```
+### Timeouts
 
-If job exceeds timeout:
-1. Platform sends SIGTERM to container
-2. Container gets `terminationGracePeriodSeconds` to shut down gracefully (default 30s)
-3. If not terminated, SIGKILL is sent
-4. Job transitions to Failed with reason `Timeout`
+A job has no maximum run time. An agent that hangs keeps its job `Running` until you delete it, so limit the run time inside the agent. See [Timeouts](../usage/scheduling-agent-jobs.md#timeouts).
 
 ### Graceful Shutdown
 
-Agents should handle SIGTERM:
+An agent whose job is deleted gets SIGTERM. Handle it if the agent has work to save, and finish within 30 seconds on Kubernetes. A shell script as entrypoint should start the program with `exec`, so that the program receives the signal.
 
 ---
 

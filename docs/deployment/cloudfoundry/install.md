@@ -6,22 +6,22 @@ Deploy Muto to a CloudFoundry environment.
 
 ### CloudFoundry Environment
 
-- **CF CLI:** Version 7+ or later
-- **CloudFoundry instance:** Version v5.0 or later
+- **CloudFoundry instance:** With the v3 API
 - **Admin access:** Ability to create organizations and spaces
 - **Buildpacks:** Binary buildpack available in system buildpacks
-- **Service broker:** Optional (for advanced integration)
+- **Docker images:** If Muto is to run agents from images, `cf enable-feature-flag diego_docker`
 
 ### Required Tools
 
 - **Kubernetes:** A cluster for Muto's Tenants and AgentJobs, plus `kubectl` and `helm`
-- **cf CLI:** Download from [CloudFoundry CLI](https://github.com/cloudfoundry/cli/wiki/V7-cli-installer-downloads)
-- **Go:** Version 1.26+ (for local development/testing)- **jq:** JSON query tool (optional, for script automation)
+- **cf CLI:** Version 8, see [Installing the cf CLI](https://docs.cloudfoundry.org/cf-cli/install-go-cli.html)
+- **Go:** Version 1.27+, to build the operator
+- **make** and **git**
 
 ### Credentials and Access
 
 - CloudFoundry API endpoint (e.g., `https://api.cf.example.com`)
-- Admin username and password
+- Username and password of the account that Muto uses to run agents
 - Org/space name where Muto will run
 
 ## Step 1: Prepare CloudFoundry Environment
@@ -30,14 +30,13 @@ Deploy Muto to a CloudFoundry environment.
 
 ```bash
 cf login -a https://api.cf.example.com --sso
-# Or with credentials:
-cf login -a https://api.cf.example.com -u admin -p password
+# Or with username and password; the CLI asks for the password:
+cf login -a https://api.cf.example.com -u admin
 ```
 
 Verify login:
 ```bash
-cf whoami
-cf api
+cf target
 ```
 
 ### Create Organization and Space
@@ -54,23 +53,23 @@ Target the space:
 cf target -o muto-platform -s muto-system
 ```
 
-Verify targeting:
-```bash
-cf target
-# Output should show:
-# api endpoint:   https://api.cf.example.com
-# org:            muto-platform
-# space:          muto-system
-```
-
 ### Create Tenant Spaces
 
-For each tenant, create a dedicated space:
+This guide uses `CF_ISOLATION_TIER: shared`, where each tenant's agents run in a space with the name of the Tenant:
 
 ```bash
 cf create-space tenant-a -o muto-platform
 cf create-space tenant-b -o muto-platform
 ```
+
+The account that Muto uses needs the role Space Developer in each of them:
+
+```bash
+cf set-space-role muto-service muto-platform tenant-a SpaceDeveloper
+cf set-space-role muto-service muto-platform tenant-b SpaceDeveloper
+```
+
+For the `dedicated` tier, see [Organization and Space Management](./configuration.md#organization-and-space-management).
 
 ## Step 2: Prepare Muto Application
 
@@ -83,26 +82,22 @@ git clone https://github.com/muto-io/muto.git
 cd muto
 ```
 
-Build the operators and applications:
+Build the Linux binaries:
 
 ```bash
 GOOS=linux GOARCH=amd64 make build
 ```
 
-This creates:
-- `bin/muto-operator` - CloudFoundry-compatible operator
-- `bin/muto-mcp` - MCP server for Claude integration
+This creates `bin/muto-operator`, the operator, and `bin/muto-mcp`, which isn't used on CloudFoundry (see [Step 5](#step-5-mcp-server-optional)).
 
 ### Cluster Access and Manifest
 
 Tenants and AgentJobs are Kubernetes objects, so the operator needs a cluster on
 CloudFoundry too. Follow
 [Cluster access](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md#cluster-access)
-to create the `muto-kubeconfig` file used in Step 4. The operator is pushed with
-`deploy/cf/manifest.yml`.
+to create the `muto-kubeconfig` file used in Step 4.
 
-The manifest uses the `dedicated` isolation tier, with an org per tenant. For the
-tenant spaces created in Step 1, change these two values in it:
+The operator is pushed with `deploy/cf/manifest.yml`. It sets the `dedicated` tier, so change these two variables in it for this guide:
 
 ```yaml
       CF_ISOLATION_TIER: shared
@@ -111,47 +106,7 @@ tenant spaces created in Step 1, change these two values in it:
 
 ## Step 3: Set Up Services
 
-### Create User-Provided Services
-
-#### Message Bus Credentials
-
-For NATS:
-
-```bash
-cf create-user-provided-service muto-nats -p '{"url":"nats://nats.example.com:4222"}'
-```
-
-For Kafka:
-
-```bash
-cf create-user-provided-service muto-kafka -p '{
-  "brokers": ["kafka-0:9092", "kafka-1:9092"],
-  "auth_type": "PLAIN",
-  "username": "muto",
-  "password": "secret"
-}'
-```
-
-#### Credentials Service
-
-Store operator credentials:
-
-```bash
-cf create-user-provided-service muto-credentials -p '{
-  "admin_username": "admin",
-  "admin_password": "secure-password",
-  "api_key": "muto-api-key-123"
-}'
-```
-
-### Service Registry Updates
-
-Register services with VCAP_SERVICES:
-
-```bash
-cf env muto-operator
-# View available services under VCAP_SERVICES
-```
+The operator needs no services: no message bus, no database and no credentials service. If your agents use a service, bind it to their runner app, see [Service Binding](./configuration.md#service-binding).
 
 ## Step 4: Deploy Muto Operator
 
@@ -165,8 +120,8 @@ cp deploy/cf/.profile bin/
 cf push -f deploy/cf/manifest.yml -p bin/ --no-start
 cf set-env muto-operator KUBECONFIG_B64 "$(base64 < muto-kubeconfig | tr -d '\n')"
 cf set-env muto-operator CF_API_URL https://api.cf.example.com
-cf set-env muto-operator CF_USERNAME admin
-cf set-env muto-operator CF_PASSWORD your-password
+cf set-env muto-operator CF_USERNAME muto-service
+cf set-env muto-operator CF_PASSWORD '<password>'
 cf start muto-operator
 rm muto-kubeconfig
 ```
@@ -177,10 +132,10 @@ Monitor deployment:
 cf logs muto-operator --recent
 ```
 
-The operator writes plain-text key/value lines to stderr, which `cf logs` shows as `ERR`. A successful start ends with:
+The operator writes JSON lines to stdout, which `cf logs` shows as `OUT`. A successful start includes:
 
 ```
-[APP/PROC/WEB/0] ERR 2026/09/03 10:30:45 muto-operator: "level"=0 "msg"="starting muto-operator" "platform"="cf"
+[APP/PROC/WEB/0] OUT {"level":"info","ts":1788431445.12,"logger":"muto-operator","msg":"starting muto-operator","platform":"cf"}
 ```
 
 ### Verify Deployment
@@ -189,13 +144,7 @@ Check application status:
 
 ```bash
 cf app muto-operator
-# Expected: state: started, requested state: started, instances: 1/1 running
-```
-
-Check running logs:
-
-```bash
-cf logs muto-operator --recent
+# Expected: requested state: started, instances: 1/1, and the instance is running
 ```
 
 ## Step 5: MCP Server (Optional)
@@ -204,9 +153,35 @@ cf logs muto-operator --recent
 
 ## Step 6: Configure Tenants
 
-There are no per-tenant worker manifests to write. The operator creates the runner apps itself and sets `MUTO_TENANT` and `MUTO_ROLE` on them.
+There are no per-tenant worker manifests to write. For a role with an `image`, the operator creates the runner app itself and sets `MUTO_TENANT` and `MUTO_ROLE` on it. You can also [push a runner app yourself](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md#agent-runner-apps).
 
 With `CF_ISOLATION_TIER: shared`, each tenant needs a space in `CF_SHARED_ORG` named after the tenant (see Step 1) before its first job runs.
+
+Tenants and jobs are created with `kubectl`, not with `cf`. Use your own admin access to the cluster from [Cluster access](https://github.com/muto-io/muto/blob/main/deploy/cf/README.md#cluster-access), and check that `kubectl` points at it:
+
+```bash
+kubectl config current-context
+```
+
+Create the Tenant for the space `tenant-a`:
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: muto.io/v1alpha1
+kind: Tenant
+metadata:
+  name: tenant-a          # also the name of the space
+spec:
+  namespace: tenant-a     # Kubernetes namespace for its jobs
+  isolationTier: shared
+  messageBus:
+    type: nats
+EOF
+
+kubectl wait tenant/tenant-a --for=jsonpath='{.status.ready}'=true --timeout=1m
+```
+
+The operator creates the namespace. `messageBus` must be set, but Muto doesn't connect to a bus. Repeat this for `tenant-b` if you use it.
 
 ## Step 7: Verify Installation
 
@@ -215,6 +190,7 @@ With `CF_ISOLATION_TIER: shared`, each tenant needs a space in `CF_SHARED_ORG` n
 The operator in `deploy/cf/manifest.yml` runs without a route (`no-route: true`) and uses CF's `process` health check. Its HTTP endpoints (`:8080/metrics`, `:8081/healthz`, `:8081/readyz`) are only reachable inside the container:
 
 ```bash
+cf target -o muto-platform -s muto-system
 cf ssh muto-operator -c 'curl -s localhost:8081/healthz'
 # Expected: "ok"
 
@@ -222,26 +198,103 @@ cf ssh muto-operator -c 'curl -s localhost:8080/metrics | head -20'
 # Expected: Prometheus metrics output
 ```
 
-### Create Test Task
+### Run a Test Job
 
-Create a simple agent task:
+This job runs one agent in the space `tenant-a`. It needs the feature flag `diego_docker`, and Cloud Foundry must be able to pull the image from Docker Hub:
 
 ```bash
-cf target -o muto-platform -s muto-system
-
-cf run-task muto-operator \
-  --command="echo 'Hello from Muto on CloudFoundry'" \
-  --name test-task-1 \
-  --memory=128
-
-cf tasks muto-operator
+kubectl apply -f - <<'EOF'
+apiVersion: muto.io/v1alpha1
+kind: AgentJob
+metadata:
+  name: test-job
+  namespace: tenant-a     # the Tenant's spec.namespace
+spec:
+  tenantRef: tenant-a
+  trigger:
+    type: manual
+  agents:
+    - role: hello
+      image: busybox:1.36
+      command: echo "Hello from CloudFoundry"
+EOF
 ```
+
+!!! note "If your platform doesn't run Docker images"
+    Before you create the job, push a runner app for the role yourself. The name must be `muto-<tenant>-<role>`. Muto then runs the `command` in this app and ignores the `image`, which you can also leave out:
+
+    ```bash
+    cf target -o muto-platform -s tenant-a
+    mkdir hello-app
+    echo "Runner app of the test job" > hello-app/README
+    cf push muto-tenant-a-hello -p hello-app -b binary_buildpack --task
+    ```
+
+Wait until the job has succeeded. It is `Pending` while Cloud Foundry stages the image:
+
+```bash
+kubectl wait agentjob/test-job -n tenant-a --for=jsonpath='{.status.phase}'=Succeeded --timeout=5m
+```
+
+The agent ran as a task of the runner app. Look at the task and its output:
+
+```bash
+cf target -o muto-platform -s tenant-a
+cf apps                                 # muto-tenant-a-hello, with a hash if Muto pushed it
+cf tasks <runner-app>                   # the task has the state SUCCEEDED
+cf logs <runner-app> --recent           # shows "Hello from CloudFoundry"
+```
+
+If the wait times out, the phase shows where to look:
+
+```bash
+kubectl get agentjob test-job -n tenant-a
+```
+
+- **No phase**: The operator doesn't run, or the Tenant is missing or has another namespace. See `cf app muto-operator` and its log.
+- **`Pending`**: The image is still being staged, or the agent can't be started, for example because the space or the role Space Developer is missing. The operator's log has the error:
+
+    ```bash
+    cf target -o muto-platform -s muto-system
+    cf logs muto-operator --recent | grep '"level":"error"'
+    ```
+
+- **`Failed`**: The task failed. See `cf tasks` and `cf logs` of the runner app.
+
+Delete the job, and then the runner app, which Muto doesn't delete:
+
+```bash
+kubectl delete agentjob test-job -n tenant-a
+cf target -o muto-platform -s tenant-a
+cf delete <runner-app>
+cf target -o muto-platform -s muto-system     # back to the operator's space
+```
+
+If you pushed the runner app yourself, also delete the local directory `hello-app` that you created for it.
+
+Keep the Tenant if you want to use it. Otherwise delete it too. A deleted Tenant stays in `Terminating` until you [remove its finalizer](../../api-reference/crd-types.md#deletion):
+
+```bash
+kubectl delete tenant tenant-a --wait=false
+kubectl patch tenant tenant-a --type merge -p '{"metadata":{"finalizers":null}}'
+```
+
+The namespace `tenant-a` stays.
+
+!!! warning "Delete the namespace only if the operator created it for this test"
+    Deleting a namespace deletes everything in it. If `tenant-a` existed before you created the Tenant, the operator used it as it was, with everything already in it. Then keep it.
+
+    ```bash
+    kubectl get all,secrets,configmaps,pvc,agentjobs -n tenant-a     # what is in it?
+    kubectl delete namespace tenant-a
+    ```
 
 ### Success Indicators
 
-- [ ] `cf app muto-operator` shows status "started"
+- [ ] `cf app muto-operator` shows a running instance
 - [ ] Health endpoint (`localhost:8081/healthz` via `cf ssh`) returns `ok`
-- [ ] Test task completes successfully
+- [ ] The Tenant is ready
+- [ ] The test job reaches the phase `Succeeded`
 
 ## Scaling Muto on CloudFoundry
 
@@ -251,7 +304,7 @@ Run a single operator instance. The CloudFoundry manifest doesn't turn on leader
 
 ### Memory/Disk Adjustment
 
-Update `deploy/cf/manifest.yml` and redeploy:
+Change the values in `deploy/cf/manifest.yml` and redeploy:
 
 ```yaml
 applications:
@@ -263,128 +316,84 @@ applications:
 Apply:
 
 ```bash
+cf target -o muto-platform -s muto-system
 cp deploy/cf/.profile bin/
 cf push -f deploy/cf/manifest.yml -p bin/
 ```
 
 ## Monitoring and Logs
 
-### View Live Logs
-
 ```bash
+# Follow the logs
 cf logs muto-operator
+
+# Recent logs, errors only
+cf logs muto-operator --recent | grep '"level":"error"'
 ```
 
-### Tail Recent Logs
-
-```bash
-cf logs muto-operator --recent
-```
-
-### Filter Logs
-
-```bash
-cf logs muto-operator --recent | grep ERROR
-```
-
-### Log Aggregation
-
-Send logs to external system:
-
-```bash
-cf cups log-aggregator \
-  -l syslog://logs.example.com:514
-
-cf bind-service muto-operator log-aggregator
-cf restage muto-operator
-```
+To send the logs to another system, see [Log Forwarding](./configuration.md#log-forwarding).
 
 ## Troubleshooting
 
 ### Application won't start
 
-Check recent logs:
+Check recent logs and events:
 ```bash
 cf logs muto-operator --recent
+cf events muto-operator
 ```
 
-Check system limits:
+Check the quotas. The first two commands show the names for the other two:
 ```bash
-cf space-quota-usage
-cf org-quota-usage
+cf org muto-platform
+cf space muto-system
+cf org-quota <quota>
+cf space-quota <quota>
 ```
 
-Check available buildpacks:
+Check that the buildpack is available:
 ```bash
-cf buildpacks | grep go
+cf buildpacks | grep binary
 ```
 
 ### Connectivity Issues
 
-Verify network policies:
+Check which outgoing connections the space allows:
 ```bash
-cf network-policies
+cf space muto-system --security-group-rules
 ```
 
-Check security groups:
-```bash
-cf security-groups
-cf running-security-groups
-```
+### Memory pressure
 
-### Service binding failures
-
-List available services:
-```bash
-cf services
-```
-
-Verify service credentials:
-```bash
-cf service-key muto-nats default
-```
-
-### Memory/CPU pressure
-
-Check current usage:
+Check current usage, and look for crashes:
 ```bash
 cf app muto-operator
-# Look at memory usage
-
-cf app-events muto-operator
-# Check for memory errors
+cf events muto-operator
 ```
 
-Increase resources:
+Increase the limit, which restarts the app:
 ```bash
 cf scale muto-operator -m 1G
 ```
 
 ## Uninstall Muto
 
-### Delete Applications
+Delete your `AgentJob`s first, while the operator is running: it ends their tasks. Delete the Tenants too, and [remove their finalizers](../../api-reference/crd-types.md#deletion). Then delete the operator:
 
 ```bash
+cf target -o muto-platform -s muto-system
 cf delete muto-operator
 ```
 
-### Delete Services
+Delete the spaces. This also deletes the runner apps in them, and everything else:
 
 ```bash
-cf delete-service muto-nats
-cf delete-service muto-kafka
-cf delete-service muto-credentials
+cf delete-space tenant-a -o muto-platform
+cf delete-space tenant-b -o muto-platform
+cf delete-space muto-system -o muto-platform
 ```
 
-### Clean Up Spaces
-
-```bash
-cf delete-space muto-system
-cf delete-space tenant-a
-cf delete-space tenant-b
-```
-
-### Delete Organization
+If nothing else uses the organization:
 
 ```bash
 cf delete-org muto-platform
@@ -394,6 +403,6 @@ cf delete-org muto-platform
 
 - **[CloudFoundry Configuration](./configuration.md)** - Advanced CF-specific settings
 - **[Production Checklist](../production-checklist.md)** - Pre-launch verification
-- **[Configuration Guide](../../configuration/)** - Environment variables and tuning
+- **[Environment Variables](../../configuration/environment-variables.md)** - Every variable the operator reads
 
 ---

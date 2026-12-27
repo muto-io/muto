@@ -19,14 +19,14 @@ metadata:
 spec:
   tenantRef: acme-corp       # name of the owning Tenant
   trigger:
-    type: manual              # event | cron | manual
-    source: ""                 # topic URL (event) or cron expression (cron)
+    type: manual              # event and cron are accepted but not acted on: every job starts right away
+    source: ""                 # accepted but not acted on
   agents:
     - role: extractor
       image: myregistry.io/extractor:v1.2.0   # required when MUTO_PLATFORM=k8s
       maxReplicas: 1                            # defaults to 1
   messageBus:
-    topic: extract-done   # namespaced to tenant.<tenantRef>.extract-done at runtime
+    topic: tenant.acme-corp.extract-done   # passed to the agents unchanged, as MUTO_MESSAGEBUS_TOPIC
   ttlAfterCompletion: 300  # seconds to keep the job around after it finishes; 0 = no cleanup
 
 status:
@@ -36,7 +36,7 @@ status:
   completedAt: null
 ```
 
-There is no `spec.timeout`, `spec.parallelism`, `spec.dependencies`, `spec.subscriptions`, per-agent `command`/`args`/`env`/`resources`/`timeout`/`retryPolicy`, or `status.conditions` - `AgentRoleSpec` is just `role`, `image`, `command` (CF only), and `maxReplicas`. The pod spec (image, env, resources) that actually runs is built by `AgentJobReconciler`, not supplied in the CRD.
+There is no `spec.timeout`, `spec.parallelism`, `spec.dependencies`, `spec.subscriptions`, per-agent `args`/`env`/`resources`/`timeout`/`retryPolicy`, or `status.conditions` - `AgentRoleSpec` is just `role`, `image`, `command` (a string, CF only), and `maxReplicas`. The Pod spec is built by the operator's Kubernetes adapter (`platform/k8s/adapter.go`), not supplied in the CRD: one container with your image and the [injected variables](../../configuration/environment-variables.md#injected-into-agent-containers), without resource requests or limits. The [CRD reference](../../api-reference/crd-types.md#agentjob) describes every field.
 
 ### Tenant
 
@@ -49,6 +49,7 @@ apiVersion: muto.io/v1alpha1
 kind: AgentFleet
 metadata:
   name: nightly-batch
+  namespace: tenant-acme   # the namespace of the jobs
 spec:
   tenantRef: acme-corp
   jobRefs:
@@ -61,7 +62,7 @@ status:
   completedJobs: 1
 ```
 
-A fleet is just a named grouping of `AgentJob` names for fleet-level status rollup - there's no fleet-level scheduling, dependency, or cancellation logic beyond what's in `AgentFleetStatus`.
+A fleet is just a named grouping of `AgentJob` names for fleet-level status rollup - there's no fleet-level scheduling, dependency, or cancellation logic beyond what's in `AgentFleetStatus`. The operator recounts when the fleet changes, not when one of its jobs does, so the counts can be out of date.
 
 ## Helm Chart Configuration
 
@@ -115,6 +116,13 @@ metrics:
     enabled: false
     interval: 30s
     additionalLabels: {}
+  prometheusRule:        # alerting rules
+    enabled: false
+    additionalLabels: {}
+  grafanaDashboard:      # ConfigMap with a Grafana dashboard
+    enabled: false
+    additionalLabels:
+      grafana_dashboard: "1"
 
 healthProbe:
   port: 8081
@@ -130,11 +138,13 @@ The chart turns on leader election (`MUTO_LEADER_ELECT`), so with `replicaCount`
 
 ### RBAC
 
-`rbac.create: true` (with `serviceAccount.create: true`) templates a `ServiceAccount`, `ClusterRole`, and `ClusterRoleBinding` for the operator - **not** `cluster-admin`. See [Security Configuration](../../configuration/tls-security.md#kubernetes-rbac) for the exact permission table. There's no separate per-tenant RBAC template; "tenant RBAC" isn't a Muto feature (see [Multi-Tenant Setup](../../configuration/multi-tenant-setup.md) for what you'd set up yourself).
+`rbac.create: true` (with `serviceAccount.create: true`) templates a `ServiceAccount`, `ClusterRole`, and `ClusterRoleBinding` for the operator - **not** `cluster-admin` - plus a `Role` and `RoleBinding` for leader election in the release namespace. See [Security Configuration](../../configuration/tls-security.md#kubernetes-rbac) for the exact permission table. There's no separate per-tenant RBAC template; "tenant RBAC" isn't a Muto feature (see [Multi-Tenant Setup](../../configuration/multi-tenant-setup.md) for what you'd set up yourself).
 
 ### Metrics and Monitoring
 
 When `metrics.enabled: true` (the default), the chart creates a `-metrics` `Service` (`templates/service.yaml`) in front of the operator's `/metrics` port, plus `prometheus.io/scrape`/`port`/`path` pod annotations. Setting `metrics.serviceMonitor.enabled: true` additionally creates a real `ServiceMonitor` (`templates/servicemonitor.yaml`, Prometheus Operator CRD) selecting that Service, using `metrics.serviceMonitor.interval`/`additionalLabels`. No `PodMonitor` is needed or templated - the Service exists, so the `ServiceMonitor` has something to select.
+
+`metrics.prometheusRule.enabled: true` creates a `PrometheusRule` with alerting rules (needs the Prometheus Operator CRDs too), and `metrics.grafanaDashboard.enabled: true` a `ConfigMap` with a dashboard for a Grafana sidecar to pick up by label.
 
 See [Monitoring and Observability](../../operations/monitoring-observability.md) for what metrics are actually exported.
 

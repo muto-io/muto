@@ -13,13 +13,15 @@ This guide helps you set up a local development environment to contribute to Mut
 
 ### Required Tools
 
-#### Go 1.26+
+#### Go 1.27+
 
-The project uses Go 1.26 or later. Install from [golang.org](https://golang.org/dl/).
+The project uses Go 1.27 or later (see `go.mod`). Install from [golang.org](https://golang.org/dl/).
+
 **Verify installation:**
 ```bash
 go version
-# Expected: go version go1.26.0 (or later)```
+# Expected: go version go1.27.0 (or later)
+```
 
 #### Docker
 
@@ -55,10 +57,7 @@ curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stabl
 sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
 ```
 
-**Windows (WSL2):**
-```bash
-choco install kubernetes-cli
-```
+**Windows (WSL2):** use the Linux steps inside WSL2.
 
 **Verify installation:**
 ```bash
@@ -145,10 +144,9 @@ Creates:
 - `bin/muto-operator` - Kubernetes operator
 - `bin/muto-mcp` - MCP server
 
-Verify binaries:
+Neither binary has command-line flags such as `--version`; both are configured through [environment variables](../configuration/environment-variables.md). `muto-operator` and `muto-mcp` start right away and need a kubeconfig. To check the build:
 ```bash
-./bin/muto-operator --version
-./bin/muto-mcp --version
+ls -l bin/
 ```
 
 ### Build Docker Images
@@ -160,14 +158,15 @@ make docker-build
 ```
 
 This builds:
-- `muto-operator:latest`
-- `muto-mcp:latest`
+- `ghcr.io/muto-io/muto-operator:<version>`
+- `ghcr.io/muto-io/muto-mcp:<version>`
 
-To push to a registry:
+`<version>` is the output of `git describe --tags --always --dirty`; override it with `VERSION=...`.
+
+To push to your own registry (`REGISTRY` replaces `ghcr.io/muto-io`):
 
 ```bash
-export DOCKER_REGISTRY=myregistry.com
-make docker-build docker-push
+make docker-push REGISTRY=myregistry.com/muto
 ```
 
 ## Local Kubernetes Cluster
@@ -178,10 +177,10 @@ make docker-build docker-push
 make kind-up
 ```
 
-This creates a kind cluster named `muto-dev` with:
-- Kubernetes v1.30+
-- Required CRDs pre-installed
-- Kubeconfig automatically configured
+This creates a kind cluster named `muto-dev` (one control-plane node, two workers) with:
+- the default Kubernetes version of your kind release
+- the CRDs from `deploy/crds/` applied
+- the current kubectl context set to `kind-muto-dev`
 
 **Verify cluster:**
 ```bash
@@ -191,17 +190,21 @@ kubectl get nodes
 
 ### Deploy Muto to the Cluster
 
-Option 1: Use Helm chart (recommended):
+Option 1: Use the Helm chart with your local image (needs [Helm](https://helm.sh/docs/intro/install/)):
 ```bash
-kubectl create namespace muto-system
+make docker-build
+VERSION=$(git describe --tags --always --dirty)
+kind load docker-image ghcr.io/muto-io/muto-operator:$VERSION --name muto-dev
 helm install muto-operator ./deploy/helm/muto \
-  --namespace muto-system \
-  --values ./deploy/helm/muto/values.yaml
+  --namespace muto-system --create-namespace \
+  --set image.tag=$VERSION \
+  --set installCRDs=false
 ```
 
-Option 2: Apply CRDs and run operator locally:
+`installCRDs=false` is needed because `make kind-up` already applied the CRDs; Helm refuses to take over objects it did not create.
+
+Option 2: Run the operator locally (`make build` first; the CRDs are already applied):
 ```bash
-kubectl apply -f deploy/crds/
 ./bin/muto-operator
 ```
 
@@ -234,7 +237,7 @@ go tool cover -html=coverage.out
 
 ### Integration Tests
 
-Tests that use real Kubernetes and CloudFoundry environments. Requires Docker and may take 10-20 minutes.
+The Kubernetes suite starts a k3s cluster in Docker; the CloudFoundry suite runs against an in-process mock server. See [Integration Tests](../testing/integration-tests.md).
 
 **All integration tests:**
 ```bash
@@ -253,12 +256,12 @@ make test-integration-cf
 
 **Run specific test:**
 ```bash
-go test ./test/integration/k8s/... -run TestAgentJobLifecycle -v
+go test -tags integration ./test/integration/k8s -v -ginkgo.focus="AgentJob"
 ```
 
 ### End-to-End Tests
 
-Runs both K8s and CF integration test suites:
+The integration suites are the end-to-end tests. This runs both with the Ginkgo runner:
 
 ```bash
 make test-e2e
@@ -285,8 +288,7 @@ open coverage.html
 ```json
 {
   "go.lintOnSave": "package",
-  "go.lintTool": "golangci-lint",
-  "go.lintArgs": ["--enable-all"],
+  "go.lintTool": "golangci-lint-v2",
   "go.formatTool": "goimports",
   "go.useLanguageServer": true,
   "[go]": {
@@ -380,9 +382,9 @@ docker ps
 docker system df
 
 # Delete problematic cluster
-kind delete cluster --name muto-dev
+make kind-down
 
-# Try again with explicit config
+# Try again
 make kind-up
 ```
 
@@ -390,7 +392,7 @@ make kind-up
 
 Increase test timeout:
 ```bash
-go test ./test/integration/... -timeout 30m -v
+go test -tags integration ./test/integration/... -timeout 30m -v
 ```
 
 ### Docker image build fails
@@ -405,7 +407,7 @@ docker system prune  # Clean up dangling images
 
 Install it:
 ```bash
-go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 ```
 
 ## Related Documentation

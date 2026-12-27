@@ -18,7 +18,7 @@
 - [Security Model](architecture/security-model.md)
 
 ## Deployment
-- [Deployment Overview](deployment/)
+- Deployment
   - **Kubernetes**
     - [K8s Deployment](deployment/k8s.md)
     - [Installation](deployment/kubernetes/install.md)
@@ -66,10 +66,12 @@
 - [Onboarding Guide](team/onboarding.md)
 
 ## Testing
+- [Testing Overview](testing/overview.md)
+- [Unit Tests](testing/unit-tests.md)
+- [Integration Tests](testing/integration-tests.md)
 - [End-to-End Testing](testing/e2e-tests.md)
+- [Running Tests Locally](testing/running-locally.md)
 - [Test Profiling](testing/test-profiling.md)
-- [Performance Analysis](testing/performance-analysis.md)
-- [Optimization Roadmap](testing/optimization-roadmap.md)
 
 ## Operations
 - [Monitoring & Observability](operations/monitoring-observability.md)
@@ -79,7 +81,6 @@
 - [FAQs](operations/faqs.md)
 
 ## Additional Resources
-- [Contributing to Muto](../CONTRIBUTING.md)
+- [Contributing to Muto](https://github.com/muto-io/muto/blob/main/CONTRIBUTING.md)
 - [GitHub Repository](https://github.com/muto-io/muto)
 - [GitHub Issues](https://github.com/muto-io/muto/issues)
-- [GitHub Discussions](https://github.com/muto-io/muto/discussions)

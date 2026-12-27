@@ -5,6 +5,6 @@ This section contains documentation about the muto team structure, responsibilit
 ## Quick Links
 
 - [Onboarding Guide](onboarding.md) - Start here for new team members
-- [CODEOWNERS](../../.github/CODEOWNERS) - Code ownership definitions
+- [CODEOWNERS](https://github.com/muto-io/muto/blob/main/.github/CODEOWNERS) - Code ownership definitions
 
 ---

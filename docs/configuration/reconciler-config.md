@@ -4,13 +4,13 @@ How Muto's Kubernetes reconcilers actually behave today, and what is and isn't t
 
 ## Overview
 
-Muto has three reconcilers, each a standard controller-runtime controller registered in `cmd/muto-operator/main.go`: `TenantReconciler`, `AgentJobReconciler`, and `AgentFleetReconciler`. None of them expose worker-count, sync-period, backoff, retry-limit, or job-timeout settings - the operator's manager (`newManager` in `cmd/muto-operator/main.go`) only configures the metrics and health-probe bind addresses; everything else is controller-runtime's own default behavior (1 concurrent reconcile per controller, controller-runtime's built-in rate-limiting requeue, no periodic full resync beyond the informer cache's default resync).
+Muto has three reconcilers, each a standard controller-runtime controller registered in `cmd/muto-operator/main.go`: `TenantReconciler`, `AgentJobReconciler`, and `AgentFleetReconciler`. None of them expose worker-count, sync-period, backoff, retry-limit, or job-timeout settings - the operator's manager (`newManager` in `cmd/muto-operator/main.go`) only configures the metrics and health-probe bind addresses and leader election; everything else is controller-runtime's own default behavior (1 concurrent reconcile per controller, controller-runtime's built-in rate-limiting requeue, no periodic full resync beyond the informer cache's default resync).
 
 If you're trying to tune reconciliation performance today, there's nothing to set. This page describes what each reconciler actually does.
 
 ## TenantReconciler
 
-Watches `Tenant` resources (`ctrl.NewControllerManagedBy(mgr).For(&v1alpha1.Tenant{})`) and creates the tenant's namespace/A2A gateway deployment. No configurable timeout or retry limit; errors are returned to controller-runtime, which requeues with its default rate-limiting backoff.
+Watches `Tenant` resources (`ctrl.NewControllerManagedBy(mgr).For(&v1alpha1.Tenant{})`) and creates the tenant's namespace. Its code for A2A gateways [doesn't work at present](./multi-tenant-setup.md#a2a-gateway), and for the same reason [a deleted Tenant needs its finalizer removed by hand](./multi-tenant-setup.md#what-the-reconciler-does-on-delete). No configurable timeout or retry limit; errors are returned to controller-runtime, which requeues with its default rate-limiting backoff.
 
 ## AgentJobReconciler
 
@@ -19,7 +19,8 @@ Watches `AgentJob` resources (`.For(&v1alpha1.AgentJob{})`) and delegates agent 
 | Situation | Behavior |
 |---|---|
 | Agent IDs are tracked but not all have reached a terminal phase (or none are tracked yet) | Requeue after `5s` |
-| All agents finished (job reached `Succeeded`/`Failed`) | Requeue after `job.Spec.TTLAfterCompletion` seconds |
+| CloudFoundry is still staging a role's image | Requeue after `5s`; the job stays `Pending` |
+| All agents finished (job reached `Succeeded`/`Failed`) | Requeue after `job.Spec.TTLAfterCompletion` seconds; no requeue if that is `0` |
 | Job is in a terminal phase and its TTL has elapsed | Transition to `Terminating` (no further requeue needed from this path) |
 
 An `AgentJob` must be in its Tenant's `spec.namespace`; otherwise no agents are spawned. A retry of an unfinished spawn reuses the agents already started: tracked IDs first, then the Pod or CloudFoundry task with the same name. A job that was already `Running` when the operator was upgraded has no tracked IDs, so the reconciler first adopts the Pods that the job owns.
@@ -28,11 +29,11 @@ An `AgentJob` must be in its Tenant's `spec.namespace`; otherwise no agents are 
 
 ## AgentFleetReconciler
 
-Watches `AgentFleet` resources (`.For(&v1alpha1.AgentFleet{})`) and updates fleet status. No configurable timing; same controller-runtime default requeue/backoff as the others on error.
+Watches `AgentFleet` resources (`.For(&v1alpha1.AgentFleet{})`) and counts the fleet's jobs in its status. It isn't triggered by changes to those jobs, so the counts can be out of date. No configurable timing; same controller-runtime default requeue/backoff as the others on error.
 
 ## EventWatcher
 
-`platform/k8s/eventwatcher.go` defines an `EventWatcher` type that subscribes to a message-bus topic for a tenant and invokes a handler per message. It is **not currently instantiated anywhere in `cmd/muto-operator` or `cmd/muto-mcp`** - it exists in the codebase but isn't wired into either binary yet. It has no worker pool, queue, or Kubernetes-event-watching behavior (despite the name, it watches message-bus messages, not Pod/CRD/Namespace/ConfigMap changes - those are handled by the reconcilers' own controller-runtime watches via `For` above).
+`platform/k8s/eventwatcher.go` defines an `EventWatcher` type that subscribes to a message-bus topic for a tenant and invokes a handler per message. It is **not currently instantiated anywhere in `cmd/muto-operator` or `cmd/muto-mcp`** - it exists in the codebase but isn't wired into either binary, so messages on a bus trigger nothing in Muto. It has no worker pool, queue, or Kubernetes-event-watching behavior (despite the name, it watches message-bus messages). Changes to Muto's own resources are handled by the reconcilers' controller-runtime watches via `For` above; Pods aren't watched but polled.
 
 ## Monitoring Reconciler Health
 
@@ -42,8 +43,8 @@ These are controller-runtime's own built-in Prometheus metrics (not Muto-specifi
 # Reconciliation queue depth
 workqueue_depth
 
-# Reconciliation latency
-controller_runtime_reconcile_time_seconds
+# Reconciliation latency (95th percentile)
+histogram_quantile(0.95, sum by (controller, le) (rate(controller_runtime_reconcile_time_seconds_bucket[5m])))
 
 # Failed reconciliations
 controller_runtime_reconcile_errors_total
@@ -88,10 +89,10 @@ kubectl logs -n muto-system deployment/muto-operator -f
 kubectl port-forward -n muto-system deployment/muto-operator 8080:8080 &
 curl -s localhost:8080/metrics | grep -E '^(controller_runtime_reconcile|workqueue_depth)'
 
-# Describe a specific resource
+# Show a job's status
 kubectl describe agentjob <job-name> -n <namespace>
 
-# Check reconciliation events
+# Events of the agents' Pods (the operator emits none for its resources)
 kubectl get events -n <namespace> --sort-by='.lastTimestamp'
 ```
 

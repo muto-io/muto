@@ -1,418 +1,250 @@
 # Platform Design: Kubernetes & CloudFoundry Adapters
 
-Muto supports multiple execution platforms through a pluggable adapter architecture. This document describes how platform-specific details are abstracted behind a unified interface.
+Muto runs agents on Kubernetes or CloudFoundry through adapters. This document describes how platform-specific details are abstracted behind a unified interface.
 
 ## Overview
 
-Muto's core logic is **platform-agnostic** - the scheduler, reconcilers, and job lifecycle don't care whether agents run on Kubernetes or CloudFoundry. Platform differences are handled by adapters that implement a common interface.
+The reconciler for jobs doesn't care whether agents run on Kubernetes or CloudFoundry. Platform differences are handled by adapters that implement a common interface.
 
 ```
 Muto Core (Platform-agnostic)
-    ├─ Scheduler
-    ├─ Reconcilers
-    ├─ Message Bus
-    └─ Job Management
+    ├─ AgentJobReconciler (operator)
+    └─ Scheduler (MCP server)
          │
          ├─ PlatformAdapter Interface
-         │   ├─ CreateJob()
-         │   ├─ GetJobStatus()
-         │   ├─ DeleteJob()
-         │   ├─ WatchEvents()
-         │   └─ GetLogs()
+         │   ├─ SpawnAgent()
+         │   ├─ TerminateAgent()
+         │   ├─ WatchAgent()
+         │   └─ AgentStatus()
          │
-         ├──────────┬──────────┐
-         ▼          ▼          ▼
-      K8s       CloudFoundry  Future
-     Adapter     Adapter      Adapters
+         ├──────────┐
+         ▼          ▼
+      K8s       CloudFoundry
+     Adapter     Adapter (operator only)
          │          │
          ▼          ▼
-    Kubernetes   CloudFoundry
-    Platform     Platform
+       Pods       Tasks
 ```
+
+Only the agents move between platforms. `Tenant`, `AgentJob` and `AgentFleet` are Kubernetes resources in both cases, so the operator needs a Kubernetes API with Muto's CRDs on CloudFoundry too.
 
 ## PlatformAdapter Interface
 
-All platform adapters implement a common interface with these operations:
+All platform adapters implement `PlatformAdapter` from `core/scheduler`, which works on single agents, not on jobs:
 
-**Job Management:**
-- **CreateJob** - Schedule a job on the platform
-- **GetJobStatus** - Retrieve current job status
-- **UpdateJobStatus** - Modify job status
-- **DeleteJob** - Terminate and clean up a job
+- **SpawnAgent** - Start one agent and return its ID
+- **TerminateAgent** - Stop an agent
+- **AgentStatus** - Return nothing while the agent runs, or how it finished
+- **WatchAgent** - Return a channel that receives the agent's result. Only the scheduler of the MCP server uses it; the operator calls `AgentStatus`
 
-**Monitoring:**
-- **WatchEvents** - Subscribe to platform events (job status changes)
-- **GetLogs** - Retrieve job execution logs
-
-**Resource Management:**
-- **AllocateResources** - Reserve platform resources for a job
-- **ReleaseResources** - Return resources to the platform
-
-**Health & Lifecycle:**
-- **HealthCheck** - Verify the adapter can communicate with the platform
-- **Name** - Return the adapter name (e.g., "kubernetes", "cloudfoundry")
-
-Each adapter translates Muto's generic job concepts into platform-specific resources (K8s Pods, CF Tasks, etc.).
+Each adapter translates an agent into a platform-specific resource (a K8s Pod or a CF task).
 
 ## Kubernetes Adapter
 
-### Design Principles
-
-- **Uses Kubernetes CRDs**: AgentJob resources stored in etcd
-- **Namespace-based isolation**: Tenant data isolated by Kubernetes namespaces
-- **Controller-based operations**: Follows Kubernetes control loop pattern
-- **Native tooling**: Works with kubectl, Helm, kustomize
-- **RBAC integration**: Leverages Kubernetes RBAC for multi-tenancy
-
 ### Job Execution Model
 
-AgentJob CRD maps to Kubernetes resources:
+Each agent of an `AgentJob` becomes one Pod:
 
 ```yaml
-# Muto AgentJob CRD
-apiVersion: muto.io/v1
+# Muto AgentJob
+apiVersion: muto.io/v1alpha1
 kind: AgentJob
 metadata:
   name: data-pipeline
   namespace: tenant-a
 spec:
+  tenantRef: tenant-a
+  trigger:
+    type: manual
   agents:
-    - name: extractor
+    - role: extractor
       image: myorg/extractor:v1
-  timeout: 5m
-  retryPolicy:
-    maxRetries: 2
+  messageBus:
+    topic: tenant.tenant-a.data-pipeline
 ```
 
-Creates Kubernetes resources:
+The adapter creates this Pod for it:
 
 ```yaml
-# Kubernetes Pod
 apiVersion: v1
 kind: Pod
 metadata:
-  name: data-pipeline-extractor-1
+  name: data-pipeline-extractor
   namespace: tenant-a
   labels:
+    muto.io/tenant: tenant-a
     muto.io/job: data-pipeline
-    muto.io/agent: extractor
+    muto.io/role: extractor
 spec:
   containers:
   - name: extractor
     image: myorg/extractor:v1
+    env:
+    - name: MUTO_TENANT
+      value: tenant-a
+    - name: MUTO_ROLE
+      value: extractor
+    - name: MUTO_JOB_ID
+      value: data-pipeline
+    - name: MUTO_MESSAGEBUS_TOPIC
+      value: tenant.tenant-a.data-pipeline
   restartPolicy: Never
-  terminationGracePeriodSeconds: 300
 ```
+
+That is all Muto sets, except that it gives the image `busybox:latest` a command that sleeps for 30 seconds. The Pod has no resource requests or limits, no security context, no volumes, and runs as the namespace's `default` ServiceAccount. Anything else has to come from the namespace, for example a [`LimitRange`](../usage/best-practices.md#setting-requests-and-limits) for resources.
 
 ### Multi-Tenancy in Kubernetes
 
-Tenant isolation uses Kubernetes namespaces:
+Each tenant has its own namespace:
 
 ```
 Kubernetes Cluster
-├─ Namespace: tenant-a
-│  ├─ RBAC: ServiceAccount tenant-a-sa (limited permissions)
-│  ├─ Resources: tenant-a/* only
-│  ├─ Pods: ExtractorA-1, ProcessorA-1
-│  └─ NetworkPolicy: block traffic to other namespaces
+├─ Namespace: tenant-a          (created by the operator)
+│  ├─ AgentJobs of tenant-a
+│  └─ Pods: data-pipeline-extractor, ...
 │
-├─ Namespace: tenant-b
-│  ├─ RBAC: ServiceAccount tenant-b-sa (limited permissions)
-│  ├─ Resources: tenant-b/* only
-│  ├─ Pods: ExtractorB-1
-│  └─ NetworkPolicy: block traffic to other namespaces
+├─ Namespace: tenant-b          (created by the operator)
+│  ├─ AgentJobs of tenant-b
+│  └─ Pods: report-builder, ...
 │
 └─ Namespace: muto-system
-   ├─ Controller: muto-operator
-   └─ ConfigMap: muto-config
+   └─ Deployment: muto-operator
 ```
 
-**Isolation layers:**
-1. **Namespace isolation**: Each tenant in separate namespace
-2. **RBAC**: Each tenant ServiceAccount has limited roles
-3. **Resource quotas**: Limit CPU/memory per tenant namespace
-4. **Network policies**: Block cross-tenant traffic
-5. **Storage classes**: Tenant-specific PVC classes
+The operator starts no agents for a job that isn't in the namespace of its Tenant.
 
-### Implementation Details
+The namespace is the only thing Muto creates. On its own it doesn't stop Pods of different tenants from reaching each other, or limit what they use. RBAC for the tenant's users, `NetworkPolicy` and `ResourceQuota` are up to you; see [What You Still Have to Set Up Yourself](../configuration/multi-tenant-setup.md#what-you-still-have-to-set-up-yourself).
 
-#### Pod Creation Flow
+### Pod Creation Flow
 
 ```
-AgentJob received
+AgentJob created
         │
         ▼
-┌───────────────────────────┐
-│ K8sReconciler.Reconcile() │
-└───────────┬───────────────┘
+┌────────────────────────────────┐
+│ AgentJobReconciler.Reconcile() │
+│ - Tenant exists?               │
+│ - Job in its namespace?        │
+└───────────┬────────────────────┘
+            │  for each agent
+            ▼
+┌────────────────────────────────┐
+│ K8sAdapter.SpawnAgent()        │
+│ - Build the Pod                │
+│ - client.Create(pod)           │
+└───────────┬────────────────────┘
             │
-    ┌───────┴────────┐
-    ▼                ▼
-Validate         Check desired
-spec             vs actual
-    │                │
-    └────┬───────────┘
-         ▼
-    ┌──────────────────────────┐
-    │ generatePodSpec()        │
-    │ - Image from agent spec  │
-    │ - Resources, limits      │
-    │ - Environment variables  │
-    │ - Volume mounts          │
-    └──────────┬───────────────┘
-               │
-               ▼
-         ┌──────────────────────┐
-         │ client.Create(pod)   │
-         └──────────┬───────────┘
-                    │
-                    ▼
-         ┌──────────────────────┐
-         │ Update AgentJob      │
-         │ status: Scheduled    │
-         └──────────────────────┘
+            ▼
+┌────────────────────────────────┐
+│ Update AgentJob                │
+│ status.phase: Running          │
+└────────────────────────────────┘
 ```
 
-#### Event Watching
+If the Pod already exists with the same labels, a retry reuses it.
 
-K8s adapter uses informer pattern to watch for events:
+### Agent Status
 
-### Resource Limits and Requests
-
-K8s adapter enforces resource constraints:
-
-```yaml
-apiVersion: muto.io/v1
-kind: AgentJob
-spec:
-  agents:
-  - name: processor
-    image: myorg/processor:v1
-    resources:
-      requests:
-        cpu: 500m
-        memory: 512Mi
-      limits:
-        cpu: 1000m
-        memory: 1Gi
-```
-
-Maps to Pod resource spec:
-
-```yaml
-spec:
-  containers:
-  - name: processor
-    resources:
-      requests:
-        cpu: 500m
-        memory: 512Mi
-      limits:
-        cpu: 1000m
-        memory: 1Gi
-```
-
-Kubernetes scheduler uses requests for placement, enforces limits at runtime.
+The operator doesn't watch Pods. It asks the adapter for each agent every 5 seconds, and the adapter reads the Pod's phase. A Pod that is gone counts as failed.
 
 ## CloudFoundry Adapter
 
-### Design Principles
-
-- **Tasks-based execution**: CF tasks for short-lived jobs
-- **Space-based isolation**: Tenant data in separate CF spaces
-- **Cloud Controller API**: Uses CF API for all operations
-- **CredHub for secrets**: Tenant-scoped credential storage
-- **Buildpacks**: Flexible runtime support (Go, Java, Python, etc.)
-
 ### Job Execution Model
 
-AgentJob maps to CloudFoundry Task:
+Each agent becomes a CF task. Tasks need an app to run on, the *runner app* of the role:
 
-```bash
-# Muto AgentJob
-{
-  "metadata": {
-    "name": "data-pipeline",
-    "tenant": "tenant-a"
-  },
-  "spec": {
-    "agents": [{
-      "name": "extractor",
-      "image": "myorg/extractor:v1",
-      "command": ["./run.sh"]
-    }]
-  }
-}
+```yaml
+apiVersion: muto.io/v1alpha1
+kind: AgentJob
+metadata:
+  name: data-pipeline
+  namespace: tenant-a
+spec:
+  tenantRef: tenant-a
+  trigger:
+    type: manual
+  agents:
+    - role: extractor
+      image: myorg/extractor:v1
+      command: ./run.sh          # required on CloudFoundry
 ```
 
-Creates CloudFoundry resources:
+- If a staged app `muto-tenant-a-extractor` exists in the tenant's space, the adapter uses it and ignores `image`
+- Otherwise it pushes the image as a Docker app named `muto-tenant-a-extractor-<hash>`. The job stays `Pending` while CF stages it
+
+It then does the equivalent of:
 
 ```bash
-# CF Task creation
-cf run-task app-name \
-  --command='docker run myorg/extractor:v1 ./run.sh' \
-  --name='data-pipeline-extractor-1' \
-  --memory=512M \
-  --disk=1G
+cf run-task muto-tenant-a-extractor-<hash> --command "./run.sh" \
+  --name data-pipeline-extractor-<job UID>
 ```
+
+The adapter sets no memory or disk size for the task, so the platform's defaults apply.
 
 ### Multi-Tenancy in CloudFoundry
 
-Tenant isolation uses CF spaces:
+The operator's `CF_ISOLATION_TIER` decides where a tenant's tasks run:
 
 ```
-CF Org: muto-production
-├─ Space: tenant-a
-│  ├─ Apps: holding apps for tasks
-│  ├─ Tasks: ExtractorA-1, ProcessorA-1
-│  ├─ Secrets: tenant-a-db-password (in CredHub)
-│  └─ RBAC: tenant-a-admin SpaceRole
-│
-├─ Space: tenant-b
-│  ├─ Apps: holding apps for tasks
-│  ├─ Tasks: ExtractorB-1
-│  ├─ Secrets: tenant-b-db-password (in CredHub)
-│  └─ RBAC: tenant-b-admin SpaceRole
-│
-└─ Space: muto-system
-   ├─ App: muto-operator (control plane)
-   ├─ CredHub: Tenant credential prefixes
-   └─ Service instances: Message bus, backing services
+CF_ISOLATION_TIER=shared             CF_ISOLATION_TIER=dedicated
+
+CF Org: <CF_SHARED_ORG>              CF Org: tenant-a
+├─ Space: tenant-a                   └─ Space: muto-agents
+│  └─ Runner apps and tasks             └─ Runner apps and tasks
+└─ Space: tenant-b                   CF Org: tenant-b
+   └─ Runner apps and tasks          └─ Space: muto-agents
+                                        └─ Runner apps and tasks
 ```
 
-**Isolation layers:**
-1. **Space isolation**: Each tenant in separate space
-2. **RBAC**: CF SpaceManager/SpaceDeveloper roles per tenant
-3. **CredHub**: Tenant-scoped secrets (namespaced paths)
-4. **Network policies**: CF ASG (application security groups) per space
-5. **Resource quotas**: Space quota limits for memory/instances
-
-### Implementation Details
-
-#### Task Creation Flow
-
-```
-AgentJob received
-        │
-        ▼
-┌──────────────────────────────┐
-│ CFReconciler.Reconcile()     │
-└───────────┬──────────────────┘
-            │
-    ┌───────┴────────┐
-    ▼                ▼
-Validate         Check desired
-spec             vs actual
-    │                │
-    └────┬───────────┘
-         ▼
-┌──────────────────────────────┐
-│ Create task on holding app   │
-│ - Get app guid               │
-│ - Call /tasks endpoint       │
-│ - Set environment variables  │
-│ - Set memory/disk limits     │
-└──────────┬──────────────────┘
-           │
-           ▼
-┌──────────────────────────────┐
-│ cf run-task via Cloud Ctrl   │
-│ API (POST /spaces/{id}/tasks)│
-└──────────┬──────────────────┘
-           │
-           ▼
-┌──────────────────────────────┐
-│ Update AgentJob status:      │
-│ Scheduled                    │
-└──────────────────────────────┘
-```
-
-#### Event Watching (Polling)
-
-CF doesn't have event streaming, so adapter polls:
+This applies to all tenants of an operator; the `isolationTier` of a Tenant isn't read. The orgs and spaces must exist before a tenant's first job. The adapter doesn't create them, and it doesn't set roles, quotas or security groups on them.
 
 ### Environment Variables and Secrets
 
-CF adapter exposes CredHub secrets as environment variables:
+Apps that Muto pushes get `MUTO_TENANT` and `MUTO_ROLE`, and nothing else. Muto has no CredHub integration and binds no services.
+
+If an agent needs more, push the runner app `muto-<tenant>-<role>` yourself. Its tasks see the variables and service bindings that you give the app:
 
 ```bash
-# AgentJob spec
-spec:
-  agents:
-  - name: processor
-    env:
-    - name: DB_PASSWORD
-      valueFrom:
-        credHubRef: /muto/tenant-a/db-password
-    - name: API_KEY
-      valueFrom:
-        secretKey: /muto/tenant-a/api-key
-
-# CF adapter resolves from CredHub and injects as env vars:
-cf run-task app \
-  --env="DB_PASSWORD=<secret from credHub>" \
-  --env="API_KEY=<secret from credHub>"
+cf target -o muto-production -s tenant-a
+cf push muto-tenant-a-extractor --task     # CF CLI v8
+cf set-env muto-tenant-a-extractor PIPELINE_SOURCE s3://bucket/input
+cf bind-service muto-tenant-a-extractor tenant-a-credentials
 ```
+
+Muto sets no variables on such an app, so add `MUTO_TENANT` and `MUTO_ROLE` in the same way if the agent reads them.
+
+### Agent Status
+
+As on Kubernetes, the operator asks for each agent every 5 seconds. The adapter reads the task's state through the CF API.
 
 ## Platform Agnostic Core
 
-The scheduler and reconcilers are completely platform-agnostic:
+The job reconciler and the scheduler never create Pods or tasks directly; they always go through the adapter interface. This allows:
 
-The scheduler:
-- Never directly creates K8s Pods
-- Never directly creates CF Tasks
-- Always goes through the adapter interface
-- Is testable without a running platform
-
-This allows:
 1. **Easy testing**: Mock adapters for unit tests
-2. **Easy extension**: Add new adapters (Nomad, YARN, custom)
-3. **Easy platform migration**: Move jobs between platforms
-4. **Consistent semantics**: Same AgentJob works everywhere
+2. **Same resources**: Both platforms use the same `AgentJob`, except that CloudFoundry needs a `command`
+3. **Extension**: A new platform needs a new adapter, not a new reconciler
 
 ## Adapter Selection
 
-Adapters are selected based on tenant configuration:
+One operator uses one platform for all its tenants, chosen with [`MUTO_PLATFORM`](../configuration/environment-variables.md#muto_platform):
 
-```yaml
-apiVersion: muto.io/v1
-kind: Tenant
-metadata:
-  name: tenant-a
-spec:
-  platform: kubernetes
-  kubernetesConfig:
-    namespace: tenant-a
-    resources:
-      requests:
-        cpu: 500m
----
-apiVersion: muto.io/v1
-kind: Tenant
-metadata:
-  name: tenant-b
-spec:
-  platform: cloudfoundry
-  cloudFoundryConfig:
-    space: tenant-b
-    org: muto-production
+```bash
+MUTO_PLATFORM=k8s   # default
+MUTO_PLATFORM=cf    # also needs the CF_* variables
 ```
 
-Muto operator selects the appropriate adapter based on `spec.platform`.
+A `Tenant` has no field for the platform. The MCP server always uses the Kubernetes adapter.
 
 ## Extensibility
 
-Adding a new platform adapter requires:
+There is no plugin mechanism. Adding a platform is a change to Muto's code:
 
-1. **Implement PlatformAdapter interface** (6 methods)
-2. **Register with adapter factory**:
-   ```go
-   registry.Register("nomad", &NomadAdapter{})
-   ```
-3. **Update Tenant CRD** with new platform config
-4. **Test with adapter mock** in reconcilers
+1. **Implement `PlatformAdapter`** (4 methods) in a package under `platform/`
+2. **Add a case** for it to the `MUTO_PLATFORM` switch in `cmd/muto-operator/main.go`
+3. **Test it** with a fake client for the platform, like the tests in `platform/cf`
 
-The core scheduler, reconcilers, and message bus don't change - they work with any adapter.
+The job reconciler doesn't change.
 
 ---
 

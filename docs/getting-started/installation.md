@@ -2,8 +2,8 @@
 
 Choose your path based on your role:
 
-- **[👥 Users & Operators](#for-users--operators)** - Deploy Muto using Docker and Helm (recommended)
-- **[👨‍💻 Developers](#for-developers--contributors)** - Build from source and contribute to Muto
+- **[👥 Users & Operators](#for-users-operators)** - Deploy Muto using Docker and Helm (recommended)
+- **[👨‍💻 Developers](#for-developers-contributors)** - Build from source and contribute to Muto
 
 ---
 
@@ -14,15 +14,14 @@ Choose your path based on your role:
 Muto is distributed as pre-built Docker images. No Go compilation needed.
 
 **Prerequisites:**
-- Docker (or access to a Kubernetes cluster)
-- kubectl (for Kubernetes)
-- Helm 3.10+ (for Kubernetes)
+- A Kubernetes cluster and kubectl
+- Helm 3.10+
 
 **Installation paths:**
 
 1. **Kubernetes (Recommended)** -> [Kubernetes Deployment Guide](../deployment/kubernetes/install.md)
    - Use Helm charts for production deployments
-   - Supports multi-tenant, high-availability setups
+   - Supports multiple tenants and several operator replicas with leader election
    - Most common production path
 
 2. **CloudFoundry** -> [CloudFoundry Deployment Guide](../deployment/cf.md)
@@ -30,17 +29,17 @@ Muto is distributed as pre-built Docker images. No Go compilation needed.
    - Alternative to Kubernetes
 
 3. **Local Testing** -> [Quick Start](./quick-start.md)
-   - 5-minute walkthrough with Docker Compose
+   - 5-minute walkthrough on a local kind cluster
 
 ### System Requirements
 
 **For Kubernetes deployment:**
 - Kubernetes 1.24+
-- 3+ nodes with 2 CPU and 4GB RAM each
 - Helm 3.10+
 
 **For local testing:**
 - Docker or Docker Desktop
+- kind and kubectl
 - 4GB RAM minimum
 
 ---
@@ -53,17 +52,17 @@ To contribute to Muto or customize the build, you'll need to compile from source
 
 #### Prerequisites
 
-1. **Go 1.26+**
+1. **Go 1.27+**
 
    **macOS:**
    ```bash
-   brew install go@1.26
+   brew install go
    ```
 
    **Linux:**
    ```bash
-   curl -LO https://dl.google.com/go/go1.26.0.linux-amd64.tar.gz
-   sudo tar -C /usr/local -xzf go1.26.0.linux-amd64.tar.gz
+   curl -LO https://dl.google.com/go/go1.27.0.linux-amd64.tar.gz
+   sudo tar -C /usr/local -xzf go1.27.0.linux-amd64.tar.gz
    export PATH=$PATH:/usr/local/go/bin
    ```
 
@@ -105,21 +104,15 @@ git clone https://github.com/muto-io/muto.git
 cd muto
 ```
 
-**Development build:**
+**Build:**
 ```bash
 make build
 # Outputs: bin/muto-operator, bin/muto-mcp
 ```
 
-**Production build:**
+Neither binary has command-line flags such as `--version`; both are configured through [environment variables](../configuration/environment-variables.md). To check the build:
 ```bash
-make build-prod
-# Creates stripped, optimized binaries
-```
-
-**Verify:**
-```bash
-./bin/muto-operator --version
+ls -l bin/
 ```
 
 #### Build Docker Images
@@ -128,22 +121,22 @@ For local Kubernetes testing:
 
 ```bash
 make docker-build
-# Tags images as muto-operator:latest, muto-mcp:latest
+# Tags ghcr.io/muto-io/muto-operator:<version> and ghcr.io/muto-io/muto-mcp:<version>,
+# where <version> is the output of: git describe --tags --always --dirty
 ```
 
-Push to registry:
+Push to your own registry (`REGISTRY` replaces `ghcr.io/muto-io`):
 ```bash
-export DOCKER_REGISTRY=myregistry.com
-make docker-build docker-push
+make docker-push REGISTRY=myregistry.com/muto
 ```
 
 #### Run Tests
 
 ```bash
 # Unit tests
-make test
+make test-unit
 
-# Integration tests (requires Docker)
+# Integration tests (the Kubernetes suite requires Docker)
 make test-integration
 ```
 
@@ -152,15 +145,17 @@ make test-integration
 Create a local Kubernetes cluster:
 
 ```bash
-brew install kind  # or use official installer
+brew install kind  # or use the official installer
 
-# Create cluster
-kind create cluster --name muto-dev
+# Create the muto-dev cluster and apply the CRDs
+make kind-up
 
-# Build and load images
+# Build and load the operator image
 make docker-build
-kind load docker-image muto-operator:latest --name muto-dev
+kind load docker-image ghcr.io/muto-io/muto-operator:$(git describe --tags --always --dirty) --name muto-dev
 ```
+
+To deploy that image, see [Deploy Muto to the Cluster](../development/setup.md#deploy-muto-to-the-cluster).
 
 ---
 
@@ -198,10 +193,10 @@ go version
 ### kind cluster issues (developers only)
 ```bash
 # Ensure Docker has 8GB+ RAM
-kind delete cluster --name muto-dev
-kind create cluster --name muto-dev
+make kind-down
+make kind-up
 ```
 
 ---
 
-**Support:** [GitHub Issues](https://github.com/muto-io/muto/issues) | [GitHub Discussions](https://github.com/muto-io/muto/discussions)
+**Support:** [GitHub Issues](https://github.com/muto-io/muto/issues)

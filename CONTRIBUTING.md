@@ -127,7 +127,7 @@ go test -tags integration ./test/integration/k8s -v -timeout 20m -ginkgo.focus="
 go test -tags integration ./test/integration/k8s -v -timeout 20m -ginkgo.focus="Stress"
 ```
 
-The K8s test suite uses testcontainers to spin up a k3s cluster automatically. If it can't reach or start a cluster, it **skips** all tests and still passes, so check the skip count in the output.
+The K8s test suite uses testcontainers to spin up a k3s cluster automatically. If the Kubernetes suite cannot reach or start a cluster, it **fails**. Set `MUTO_SKIP_WITHOUT_CLUSTER=true` to skip it instead.
 
 ### Cloud Foundry (CF) Testing
 

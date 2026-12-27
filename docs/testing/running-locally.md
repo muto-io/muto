@@ -131,7 +131,7 @@ make test-integration
 2. Integration tests - Kubernetes (needs Docker, or an existing cluster)
 3. Integration tests - CloudFoundry (mock CF server unless `CF_E2E_API_URL` is set)
 
-If the Kubernetes suite cannot reach or start a cluster, it **skips** every spec and still passes. Check the skip count in the output.
+If the Kubernetes suite cannot reach or start a cluster, it **fails**. Set `MUTO_SKIP_WITHOUT_CLUSTER=true` to skip it instead.
 
 ### Platform-Specific Tests
 
@@ -232,6 +232,16 @@ sudo systemctl start docker
 # Verify
 docker ps
 ```
+
+### No Kubernetes Cluster
+
+The K8s integration suite fails when it cannot reach a cluster. To skip it instead, for example on a machine without Docker:
+
+```bash
+MUTO_SKIP_WITHOUT_CLUSTER=true make test-integration-k8s
+```
+
+Only the value `true` skips. Once the cluster's API server has answered, even with an error such as rejected credentials, the suite fails.
 
 ### Kind Cluster Issues
 

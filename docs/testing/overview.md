@@ -56,7 +56,7 @@ make test-integration-k8s
 make test-integration-cf
 ```
 
-The Kubernetes suite skips every spec, and passes, if it has no cluster and cannot start one in Docker.
+If the Kubernetes suite cannot reach or start a cluster, it **fails**. Set `MUTO_SKIP_WITHOUT_CLUSTER=true` to skip it instead.
 
 ## Test Coverage
 

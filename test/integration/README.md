@@ -23,8 +23,9 @@ To run against [CF on kind](https://github.com/cloudfoundry/k8s-deployment), as
 CI does:
 
 ```bash
-git clone --branch v0.27.0 https://github.com/cloudfoundry/k8s-deployment
+git clone https://github.com/cloudfoundry/k8s-deployment
 cd k8s-deployment
+git checkout 4fcf233f64c2ce796b08809d41a5409098ab523f
 make up && make login && make create-org
 . temp/secrets.sh
 export CF_E2E_API_URL=https://api.cf.127-0-0-1.nip.io
@@ -231,8 +232,9 @@ To run against [CF on kind](https://github.com/cloudfoundry/k8s-deployment), as
 CI does:
 
 ```bash
-git clone --branch v0.27.0 https://github.com/cloudfoundry/k8s-deployment
+git clone https://github.com/cloudfoundry/k8s-deployment
 cd k8s-deployment
+git checkout 4fcf233f64c2ce796b08809d41a5409098ab523f
 make up && make login && make create-org
 . temp/secrets.sh
 export CF_E2E_API_URL=https://api.cf.127-0-0-1.nip.io

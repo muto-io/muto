@@ -5,7 +5,7 @@ BINARY_DIR     := bin
 CF_TEST_TIMEOUT ?= 10m
 SHELL          := /bin/bash
 
-.PHONY: generate build test-unit test-integration test-integration-k8s test-integration-cf test-e2e test-profile kind-up kind-down docker-build docker-push
+.PHONY: generate build test-unit test-integration test-integration-k8s test-integration-cf test-e2e test-profile verify-specs kind-up kind-down docker-build docker-push
 
 generate:
 	$(CONTROLLER_GEN) crd paths="./platform/k8s/types/..." output:crd:artifacts:config=deploy/crds
@@ -21,11 +21,18 @@ test-unit:
 
 test-integration-k8s:
 	mkdir -p test-results/k8s
+	rm -f test-results/k8s/report.json
 	go run github.com/onsi/ginkgo/v2/ginkgo -p -tags=integration -v -timeout=20m -json-report=report.json -output-dir=$(CURDIR)/test-results/k8s ./test/integration/k8s | tee test-results/k8s/results.log; exit $${PIPESTATUS[0]}
 
 test-integration-cf:
 	mkdir -p test-results/cf
+	rm -f test-results/cf/report.json
 	go run github.com/onsi/ginkgo/v2/ginkgo -p -tags=integration -v -timeout=$(CF_TEST_TIMEOUT) -json-report=report.json -output-dir=$(CURDIR)/test-results/cf ./test/integration/cf | tee test-results/cf/results.log; exit $${PIPESTATUS[0]}
+
+# Fails if specs of the last run were skipped: make verify-specs SUITE=cf
+SUITE ?= k8s
+verify-specs:
+	go run ./test/verifyspecs -report test-results/$(SUITE)/report.json -allow-skip "$(ALLOW_SKIP)"
 
 test-integration:
 	go test ./test/integration/... -tags integration -v -timeout 20m

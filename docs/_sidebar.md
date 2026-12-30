@@ -76,6 +76,7 @@
 - [Integration Tests](testing/integration-tests.md)
 - [End-to-End Testing](testing/e2e-tests.md)
 - [Running Tests Locally](testing/running-locally.md)
+- [E2E Skip Conditions](testing/e2e-skip-conditions.md)
 - [Test Profiling](testing/test-profiling.md)
 - [Performance Baselines](testing/performance-baselines.md)
 

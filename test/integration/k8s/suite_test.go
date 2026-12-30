@@ -62,22 +62,9 @@ func buildScheme() (*runtime.Scheme, error) {
 	return scheme, nil
 }
 
-var _ = SynchronizedBeforeSuite(func() []byte {
-	ctx := context.Background()
-
-	// Initialize logger to suppress controller-runtime warnings
-	ctrl.SetLogger(logr.Discard())
-
-	// The TenantReconciler requires a gateway image for A2A tenants
-	if os.Getenv("MUTO_A2A_GATEWAY_IMAGE") == "" {
-		if err := os.Setenv("MUTO_A2A_GATEWAY_IMAGE", "registry.k8s.io/pause:3.10"); err != nil {
-			Skip("Kubernetes cluster not available: failed to set required environment variables: " + err.Error())
-		}
-	}
-
-	var err error
-	var kubeconfigPath string
-
+// reachCluster starts k3s, or finds the existing cluster, and waits for its API
+// server. Only its errors may skip the suite.
+func reachCluster(ctx context.Context) (kubeconfigPath string, restCfg *rest.Config, err error) {
 	// Check if using existing cluster (e.g., kind cluster from CI)
 	useExistingCluster := os.Getenv("MUTO_USE_EXISTING_CLUSTER") == "true"
 
@@ -89,7 +76,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 		}
 		// Verify kubeconfig exists
 		if _, err := os.Stat(kubeconfigPath); err != nil {
-			Skip("Kubernetes cluster not available: kubeconfig not found at " + kubeconfigPath)
+			return "", nil, fmt.Errorf("kubeconfig not found at %s: %w", kubeconfigPath, err)
 		}
 		GinkgoLogr.Info("Using existing cluster", "kubeconfig", kubeconfigPath)
 	} else {
@@ -99,45 +86,73 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 		k3sContainer, err = tck3s.Run(ctx, "rancher/k3s:v1.27.1-k3s1",
 			testcontainers.WithCmdArgs("--disable=metrics-server"))
 		if err != nil {
-			Skip("Kubernetes cluster not available: failed to start k3s container: " + err.Error())
+			return "", nil, fmt.Errorf("failed to start k3s container: %w", err)
 		}
 
 		// Get kubeconfig, write to temp file, set KUBECONFIG env var
 		kubeConfigBytes, err := k3sContainer.GetKubeConfig(ctx)
 		if err != nil {
-			Skip("Kubernetes cluster not available: failed to get kubeconfig: " + err.Error())
+			return "", nil, fmt.Errorf("failed to get kubeconfig: %w", err)
 		}
 
 		tmpFile, err := os.CreateTemp("", "k3s-kubeconfig-*.yaml")
 		if err != nil {
-			Skip("Kubernetes cluster not available: failed to create temp kubeconfig file: " + err.Error())
+			return "", nil, fmt.Errorf("failed to create temp kubeconfig file: %w", err)
 		}
 		_, err = tmpFile.Write(kubeConfigBytes)
 		if err != nil {
 			tmpFile.Close()
-			Skip("Kubernetes cluster not available: failed to write kubeconfig: " + err.Error())
+			return "", nil, fmt.Errorf("failed to write kubeconfig: %w", err)
 		}
 		if err := tmpFile.Close(); err != nil {
-			Skip("Kubernetes cluster not available: failed to close kubeconfig file: " + err.Error())
+			return "", nil, fmt.Errorf("failed to close kubeconfig file: %w", err)
 		}
 
 		kubeconfigPath = tmpFile.Name()
 		if err := os.Setenv("KUBECONFIG", kubeconfigPath); err != nil {
-			Skip("Kubernetes cluster not available: failed to set KUBECONFIG env var: " + err.Error())
+			return "", nil, fmt.Errorf("failed to set KUBECONFIG env var: %w", err)
 		}
 	}
 
 	// Build rest.Config from kubeconfig
-	restCfg, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
+	restCfg, err = clientcmd.BuildConfigFromFlags("", kubeconfigPath)
 	if err != nil {
-		Skip("Kubernetes cluster not available: failed to build kubeconfig: " + err.Error())
+		return "", nil, fmt.Errorf("failed to build kubeconfig: %w", err)
 	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := clusterready.WaitForAPIServer(waitCtx, restCfg); err != nil {
+		return "", nil, err
+	}
+	return kubeconfigPath, restCfg, nil
+}
+
+var _ = SynchronizedBeforeSuite(func() []byte {
+	ctx := context.Background()
+
+	// Initialize logger to suppress controller-runtime warnings
+	ctrl.SetLogger(logr.Discard())
+
+	// The TenantReconciler requires a gateway image for A2A tenants
+	if os.Getenv("MUTO_A2A_GATEWAY_IMAGE") == "" {
+		Expect(os.Setenv("MUTO_A2A_GATEWAY_IMAGE", "registry.k8s.io/pause:3.10")).To(Succeed(), "failed to set required environment variables")
+	}
+
+	var kubeconfigPath string
+	var restCfg *rest.Config
+	err := clusterready.Attempt(func() (err error) {
+		kubeconfigPath, restCfg, err = reachCluster(ctx)
+		return err
+	})
+	if clusterready.MaySkip(err) {
+		Skip("Kubernetes cluster not available: " + err.Error())
+	}
+	Expect(err).NotTo(HaveOccurred(), "Kubernetes cluster not available; set %s=true to skip", clusterready.SkipEnv)
 
 	// Connect via envtest.Environment with UseExistingCluster and CRD paths
 	crdPath, err := filepath.Abs("../../../deploy/crds")
-	if err != nil {
-		Skip("Kubernetes cluster not available: failed to resolve CRD path: " + err.Error())
-	}
+	Expect(err).NotTo(HaveOccurred(), "failed to resolve CRD path")
 
 	testEnv = &envtest.Environment{
 		UseExistingCluster:    boolPtr(true),
@@ -147,17 +162,11 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	}
 
 	restCfg, err = testEnv.Start()
-	if err != nil {
-		Skip("Kubernetes cluster not available: failed to start envtest environment: " + err.Error())
-	}
-	if restCfg == nil {
-		Skip("Kubernetes cluster not available: envtest config is nil")
-	}
+	Expect(err).NotTo(HaveOccurred(), "failed to start envtest environment")
+	Expect(restCfg).NotTo(BeNil(), "envtest config is nil")
 
 	scheme, err := buildScheme()
-	if err != nil {
-		Skip("Kubernetes cluster not available: " + err.Error())
-	}
+	Expect(err).NotTo(HaveOccurred())
 
 	// Match cmd/muto-operator, where ctrl.GetConfig disables client-side rate
 	// limiting; the default 5 QPS would starve the agent status polls.
@@ -170,43 +179,33 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 			BindAddress: "0",
 		},
 	})
-	if err != nil {
-		Skip("Kubernetes cluster not available: failed to create controller manager: " + err.Error())
-	}
+	Expect(err).NotTo(HaveOccurred(), "failed to create controller manager")
 
-	if err := (&reconcilers.TenantReconciler{
+	Expect((&reconcilers.TenantReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		Skip("Kubernetes cluster not available: failed to setup TenantReconciler: " + err.Error())
-	}
+	}).SetupWithManager(mgr)).To(Succeed(), "failed to setup TenantReconciler")
 
 	// Like cmd/muto-operator, give the adapter an uncached client: a Pod that
 	// has not reached the cache yet would read as deleted and fail its job.
 	adapterClient, err := client.New(restCfg, client.Options{Scheme: scheme})
-	if err != nil {
-		Skip("Kubernetes cluster not available: failed to create adapter client: " + err.Error())
-	}
+	Expect(err).NotTo(HaveOccurred(), "failed to create adapter client")
 
 	// Specs create Pods in default as soon as the suite starts.
 	saCtx, cancelSA := context.WithTimeout(ctx, time.Minute)
 	defer cancelSA()
 	Expect(clusterready.WaitForDefaultServiceAccount(saCtx, adapterClient)).To(Succeed())
 
-	if err := (&reconcilers.AgentJobReconciler{
+	Expect((&reconcilers.AgentJobReconciler{
 		Client:  mgr.GetClient(),
 		Scheme:  mgr.GetScheme(),
 		Adapter: k8sadapter.NewK8sAdapter(adapterClient, "default"),
-	}).SetupWithManager(mgr); err != nil {
-		Skip("Kubernetes cluster not available: failed to setup AgentJobReconciler: " + err.Error())
-	}
+	}).SetupWithManager(mgr)).To(Succeed(), "failed to setup AgentJobReconciler")
 
-	if err := (&reconcilers.AgentFleetReconciler{
+	Expect((&reconcilers.AgentFleetReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		Skip("Kubernetes cluster not available: failed to setup AgentFleetReconciler: " + err.Error())
-	}
+	}).SetupWithManager(mgr)).To(Succeed(), "failed to setup AgentFleetReconciler")
 
 	// Start manager in goroutine, save cancel func
 	var mgrCtx context.Context
@@ -216,26 +215,18 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	}()
 
 	kubeconfigBytes, err := os.ReadFile(kubeconfigPath)
-	if err != nil {
-		Skip("Kubernetes cluster not available: failed to read kubeconfig to share with parallel processes: " + err.Error())
-	}
+	Expect(err).NotTo(HaveOccurred(), "failed to read kubeconfig to share with parallel processes")
 	return kubeconfigBytes
 }, func(kubeconfigBytes []byte) {
 	restCfg, err := clientcmd.RESTConfigFromKubeConfig(kubeconfigBytes)
-	if err != nil {
-		Skip("Kubernetes cluster not available: failed to parse shared kubeconfig: " + err.Error())
-	}
+	Expect(err).NotTo(HaveOccurred(), "failed to parse shared kubeconfig")
 
 	scheme, err := buildScheme()
-	if err != nil {
-		Skip("Kubernetes cluster not available: " + err.Error())
-	}
+	Expect(err).NotTo(HaveOccurred())
 
 	cfg = restCfg
 	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme})
-	if err != nil {
-		Skip("Kubernetes cluster not available: failed to create k8s client: " + err.Error())
-	}
+	Expect(err).NotTo(HaveOccurred(), "failed to create k8s client")
 })
 
 // SynchronizedAfterSuite mirrors the before-suite split

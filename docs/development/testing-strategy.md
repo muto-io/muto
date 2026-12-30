@@ -127,7 +127,7 @@ Files need the build tag `//go:build integration`. With plain `go test`, pass `-
 go test -tags integration ./test/integration/k8s -v -ginkgo.focus="AgentJob"
 ```
 
-If the Kubernetes suite can't reach or start a cluster, it **skips** every spec and still passes. Check the skip count in the output.
+If the Kubernetes suite cannot reach or start a cluster, it **fails**. Set `MUTO_SKIP_WITHOUT_CLUSTER=true` to skip it instead.
 
 See [Integration Tests](../testing/integration-tests.md) for an example and the suite's helpers.
 

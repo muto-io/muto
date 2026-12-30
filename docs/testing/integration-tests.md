@@ -41,7 +41,7 @@ The suite sets up one cluster for the whole run, in `suite_test.go`:
 - It installs the CRDs from `deploy/crds/`
 - It runs the three reconcilers inside the test process; no operator is deployed
 
-If it cannot reach or start a cluster, it **skips** every spec and still passes. Check the skip count in the output.
+If it cannot reach or start a cluster, it **fails**. Set `MUTO_SKIP_WITHOUT_CLUSTER=true` to skip it instead.
 
 ### CloudFoundry
 

@@ -43,6 +43,9 @@ func (f *fakeContainer) Exec(_ context.Context, cmd []string, _ ...tcexec.Proces
 		f.calls = append(f.calls, "dump stacks")
 		out = "goroutine 1 [running]:"
 	}
+	if strings.Contains(command, "/proc/sysrq-trigger") {
+		out = "sysrq: Show Blocked State"
+	}
 	return f.execCode, strings.NewReader(out), nil
 }
 
@@ -97,6 +100,16 @@ func TestSaveWritesProcessesAndContainerdStacks(t *testing.T) {
 	}
 	if want := []string{"dump stacks", "copy containerd.log"}; !slices.Equal(c.calls, want) {
 		t.Errorf("calls = %q, want %q", c.calls, want)
+	}
+}
+
+func TestSaveWritesKernelStacksOfBlockedTasks(t *testing.T) {
+	dir := t.TempDir()
+	if err := clusterlogs.Save(context.Background(), &fakeContainer{}, dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(dir, "kernel.log")); got != "sysrq: Show Blocked State" {
+		t.Errorf("kernel.log = %q", got)
 	}
 }
 

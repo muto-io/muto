@@ -26,6 +26,15 @@ done
 echo "no stack dump after 5s" >&2
 exit 1`
 
+// dumpKernelStacks makes the kernel log the stacks of its blocked tasks, then
+// prints the kernel log. It needs a privileged container. The k3s image has no
+// dmesg, and cat follows /dev/kmsg, so a timeout (exit code 124) ends it.
+const dumpKernelStacks = `echo w > /proc/sysrq-trigger
+triggered=$?
+timeout 2 cat /dev/kmsg
+[ $? -eq 124 ] && exit $triggered
+exit 1`
+
 // Container is the part of a testcontainers container that Save reads.
 type Container interface {
 	Logs(ctx context.Context) (io.ReadCloser, error)
@@ -33,14 +42,15 @@ type Container interface {
 	Exec(ctx context.Context, cmd []string, options ...tcexec.ProcessOption) (int, io.Reader, error)
 }
 
-// Save writes the cluster's logs, processes and containerd stacks to dir, as far
-// as it can.
+// Save writes the cluster's logs, processes, containerd stacks and kernel log to
+// dir, as far as it can.
 func Save(ctx context.Context, c Container, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	processesErr := saveOutput(ctx, c, filepath.Join(dir, "processes.txt"), "ps -o pid,ppid,stat,args")
 	stacksErr := saveOutput(ctx, c, filepath.Join(dir, "containerd-stacks.log"), dumpStacks)
+	kernelErr := saveOutput(ctx, c, filepath.Join(dir, "kernel.log"), dumpKernelStacks)
 
 	// Logs last, to include the stack dump.
 	logs, logsErr := c.Logs(ctx)
@@ -48,6 +58,7 @@ func Save(ctx context.Context, c Container, dir string) error {
 	return errors.Join(
 		processesErr,
 		stacksErr,
+		kernelErr,
 		write(filepath.Join(dir, "k3s.log"), logs, logsErr),
 		write(filepath.Join(dir, "containerd.log"), containerd, containerdErr),
 	)

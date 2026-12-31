@@ -83,8 +83,13 @@ func reachCluster(ctx context.Context) (kubeconfigPath string, restCfg *rest.Con
 		// Start k3s cluster via testcontainers k3s module
 		GinkgoLogr.Info("Starting k3s cluster via testcontainers")
 		// Disable the bundled metrics-server: until its APIService is available
+		// (~1 min after start), discovery is incomplete and namespace deletion
+		// blocks (NamespaceDeletionDiscoveryFailure). No test uses it.
+		// Disable the network policy controller: no spec needs it, and its
+		// iptables-restore calls are among the processes seen stuck when the
+		// kernel stops creating network namespaces (#185).
 		k3sContainer, err = tck3s.Run(ctx, "rancher/k3s:v1.27.1-k3s1",
-			testcontainers.WithCmdArgs("--disable=metrics-server"))
+			testcontainers.WithCmdArgs("--disable=metrics-server", "--disable-network-policy"))
 		if err != nil {
 			return "", nil, fmt.Errorf("failed to start k3s container: %w", err)
 		}

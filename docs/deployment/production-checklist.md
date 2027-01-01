@@ -67,12 +67,11 @@ Only if your agents exchange messages. Muto neither runs a bus nor connects to o
 ## Tenants
 
 - [ ] Each tenant has a `Tenant` resource with its own namespace, and `status.ready` is `true`
-- [ ] No Tenant has `messageBus.type: a2a` together with `dedicated: true`: it [can block all other Tenants](../configuration/multi-tenant-setup.md#a2a-gateway)
 - [ ] For each tenant namespace, you have set up [what Muto doesn't](../configuration/multi-tenant-setup.md#what-you-still-have-to-set-up-yourself):
     - [ ] `ResourceQuota`, and a `LimitRange` with default requests
     - [ ] Network policies
     - [ ] Roles for the tenant's users
-- [ ] The team knows that [deleting a Tenant](../api-reference/crd-types.md#deletion) needs a manual step
+- [ ] The team knows that [deleting a Tenant](../api-reference/crd-types.md#deletion) keeps its namespace
 
 ## Security Configuration
 

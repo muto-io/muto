@@ -3,6 +3,7 @@ package reconcilers
 
 import (
 	"context"
+	"slices"
 
 	"github.com/muto-io/muto/platform/k8s/metrics"
 	"github.com/muto-io/muto/platform/k8s/tracing"
@@ -10,6 +11,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 type AgentFleetReconciler struct {
@@ -46,8 +50,25 @@ func (r *AgentFleetReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	})
 }
 
+// FleetsForJob returns the fleets that count job.
+func (r *AgentFleetReconciler) FleetsForJob(ctx context.Context, job client.Object) []reconcile.Request {
+	fleets := &v1alpha1.AgentFleetList{}
+	if err := r.List(ctx, fleets, client.InNamespace(job.GetNamespace())); err != nil {
+		log.FromContext(ctx).Error(err, "unable to list fleets", "agentjob", job.GetName())
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range fleets.Items {
+		if slices.Contains(fleets.Items[i].Spec.JobRefs, job.GetName()) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&fleets.Items[i])})
+		}
+	}
+	return requests
+}
+
 func (r *AgentFleetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.AgentFleet{}).
+		Watches(&v1alpha1.AgentJob{}, handler.EnqueueRequestsFromMapFunc(r.FleetsForJob)).
 		Complete(tracing.WrapReconciler("AgentFleetReconciler.Reconcile", r))
 }

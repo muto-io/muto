@@ -53,21 +53,16 @@ spec:
           status:
             properties:
               completedJobs:
-                description: |-
-                  CompletedJobs is the number of those jobs in Succeeded or Failed phase, as
-                  of the last change to the fleet.
+                description: CompletedJobs is the number of those jobs in Succeeded
+                  or Failed phase.
                 format: int32
                 type: integer
               runningJobs:
-                description: |-
-                  RunningJobs is the number of those jobs in Running phase, as of the last
-                  change to the fleet.
+                description: RunningJobs is the number of those jobs in Running phase.
                 format: int32
                 type: integer
               totalJobs:
-                description: |-
-                  TotalJobs is the number of jobs in jobRefs that exist. The counts are
-                  updated only when the fleet changes, so they can be out of date.
+                description: TotalJobs is the number of jobs in jobRefs that exist.
                 format: int32
                 type: integer
             type: object

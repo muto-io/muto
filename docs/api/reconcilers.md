@@ -1,15 +1,13 @@
 # Reconcilers Reference
 
-The operator runs three reconcilers, one for each [custom resource](./types.md). Each is a controller-runtime controller that watches only its own kind. They have no settings; see [Reconciler Configuration](../configuration/reconciler-config.md).
+The operator runs three reconcilers, one for each [custom resource](./types.md). Each is a controller-runtime controller that watches its own kind; the fleet reconciler also watches `AgentJob`s. They have no settings; see [Reconciler Configuration](../configuration/reconciler-config.md).
 
 ## Tenant Reconciler
 
-1. Adds the finalizer `muto.io/tenant-cleanup`.
-2. Creates the namespace in `spec.namespace` if it doesn't exist.
-3. For `messageBus.type: a2a` with `dedicated: true`, creates an A2A gateway. This fails at present; see [A2A tenants](../api-reference/crd-types.md#a2a-tenants).
-4. Sets `status.ready`.
+1. Creates the namespace in `spec.namespace` if it doesn't exist.
+2. Sets `status.ready`.
 
-It creates no message broker, RBAC or network policies. On deletion it removes the A2A gateway and leaves the namespace. That removal currently fails too, so [a deleted Tenant needs its finalizer removed by hand](../api-reference/crd-types.md#deletion).
+It creates no message broker, RBAC or network policies. Deleting a Tenant leaves the namespace.
 
 ## AgentJob Reconciler
 
@@ -25,7 +23,7 @@ It doesn't evaluate `spec.trigger`: `cron` and `event` jobs start right away lik
 
 ## AgentFleet Reconciler
 
-Counts the jobs in `spec.jobRefs` and writes the totals to the status. It runs when the fleet changes, not when a job does, and never changes a job.
+Counts the jobs in `spec.jobRefs` and writes the totals to the status. It runs when the fleet or one of its jobs changes, and never changes a job.
 
 ## Errors
 

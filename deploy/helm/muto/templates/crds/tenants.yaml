@@ -56,9 +56,8 @@ spec:
                 properties:
                   dedicated:
                     description: |-
-                      Dedicated, with type a2a, asks for a gateway in the tenant namespace,
-                      whatever the isolationTier. It does not work at present: such a Tenant never
-                      becomes ready and can block all other Tenants. Ignored for nats and kafka.
+                      Dedicated must not be true with type a2a: Muto does not create gateways.
+                      Ignored for nats and kafka.
                     type: boolean
                   type:
                     description: |-
@@ -73,6 +72,10 @@ spec:
                 required:
                 - type
                 type: object
+                x-kubernetes-validations:
+                - message: 'dedicated A2A gateways are not supported yet: set dedicated
+                    to false and run the gateway yourself'
+                  rule: '!(self.type == ''a2a'' && has(self.dedicated) && self.dedicated)'
               namespace:
                 description: |-
                   Namespace is the Kubernetes namespace where agent pods for this tenant run.

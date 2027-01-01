@@ -34,7 +34,7 @@ spec:
 | `isolationTier` | `shared` or `dedicated` | yes | Accepted but not acted on. On Cloud Foundry, isolation is set for the whole operator with [`CF_ISOLATION_TIER`](../configuration/environment-variables.md#cf_isolation_tier). |
 | `messageBus` | object | set it always | See below. |
 | `messageBus.type` | `nats`, `kafka` or `a2a` | yes, in `messageBus` | With `a2a`, agent Pods get the `MUTO_A2A_GATEWAY` and `MUTO_A2A_TOKEN` variables. `nats` and `kafka` are accepted but not acted on. |
-| `messageBus.dedicated` | boolean | no, default `false` | With `type: a2a`, asks the operator for a gateway in the tenant's namespace, whatever the `isolationTier`. Ignored for `nats` and `kafka`. |
+| `messageBus.dedicated` | boolean | no, default `false` | Must not be `true` with `type: a2a`. Ignored for `nats` and `kafka`. |
 
 The schema doesn't require `messageBus`, but the operator can't process a Tenant without it: its first update would write an empty `messageBus.type`, which the schema rejects, so the Tenant never becomes ready.
 
@@ -42,9 +42,9 @@ Muto doesn't run a NATS or Kafka broker for a tenant, and doesn't create RBAC, q
 
 #### A2A tenants
 
-`messageBus.dedicated: true` with `type: a2a` doesn't work at present: the operator binary doesn't register the `Deployment` type, and the chart's `ClusterRole` grants no access to Secrets, Services or Deployments. Such a Tenant never becomes ready, and **it can block all other Tenants** until you change it and restart the operator. See [A2A gateway](../configuration/multi-tenant-setup.md#a2a-gateway) for the way out.
+Muto doesn't create an A2A gateway, and the API server rejects `messageBus.dedicated: true` with `type: a2a`.
 
-Without `dedicated`, you provide what the agent Pods refer to, in the tenant's namespace:
+You provide what the agent Pods refer to, in the tenant's namespace:
 
 - a Service `a2a-gateway` on port 8080
 - a Secret `muto-a2a-token` with the key `token`. Pods can't start without it.
@@ -57,14 +57,9 @@ Without `dedicated`, you provide what the agent Pods refer to, in the tenant's n
 
 ### Deletion
 
-The operator puts the finalizer `muto.io/tenant-cleanup` on each Tenant, to delete the A2A gateway with it. Because the operator binary doesn't register the `Deployment` type, that cleanup fails, and **a deleted Tenant stays in `Terminating`**. Remove the finalizer yourself:
+Deleting a Tenant removes only the Tenant. The namespace and everything in it stay. Delete the tenant's `AgentJob`s first, then the namespace, if you don't need them.
 
-```bash
-kubectl delete tenant tenant-a --wait=false
-kubectl patch tenant tenant-a --type merge -p '{"metadata":{"finalizers":null}}'
-```
-
-The namespace and everything in it stay. Delete the tenant's `AgentJob`s first, then the namespace, if you don't need them.
+Earlier builds put the finalizer `muto.io/tenant-cleanup` on Tenants. The operator removes it, so deleting such a Tenant needs no manual step while the operator runs.
 
 ---
 
@@ -181,7 +176,7 @@ A fleet only counts. It doesn't start, cancel or delete jobs, and deleting it le
 | `runningJobs` | integer | Those in phase `Running`. |
 | `completedJobs` | integer | Those in phase `Succeeded` or `Failed`. |
 
-A count of 0 is left out of the status. The operator recounts when the fleet itself changes, not when one of its jobs does, so the counts can be out of date. For the current state, list the jobs:
+A count of 0 is left out of the status. The operator recounts when the fleet or one of its jobs changes. To see the jobs themselves, list them:
 
 ```bash
 kubectl get agentjobs -n tenant-a

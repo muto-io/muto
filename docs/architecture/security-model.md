@@ -32,7 +32,7 @@ Muto has no authentication or authorization layer of its own - no OIDC integrati
 
 - CF credentials (`CF_API_URL`/`CF_USERNAME`/`CF_PASSWORD`) are plain environment variables with no built-in Vault/CredHub integration - see [Security Configuration](../configuration/tls-security.md#secrets) for sourcing them from a Kubernetes `Secret`.
 - An `AgentJob` can't reference Secrets. Don't put credentials in its fields, such as `command`: everyone who can read the job can read them.
-- Agents of tenants with `messageBus.type: a2a` read a token from the Secret `muto-a2a-token` in their namespace. You have to create it: the operator's code for generating it doesn't work at present (see [A2A gateway](../configuration/multi-tenant-setup.md#a2a-gateway)). Muto doesn't rotate it.
+- Agents of tenants with `messageBus.type: a2a` read a token from the Secret `muto-a2a-token` in their namespace. You have to create and rotate it (see [A2A tenants](../api-reference/crd-types.md#a2a-tenants)).
 
 ## Pod Security
 

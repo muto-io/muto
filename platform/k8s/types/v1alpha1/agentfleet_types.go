@@ -21,14 +21,11 @@ type AgentFleetSpec struct {
 }
 
 type AgentFleetStatus struct {
-	// TotalJobs is the number of jobs in jobRefs that exist. The counts are
-	// updated only when the fleet changes, so they can be out of date.
+	// TotalJobs is the number of jobs in jobRefs that exist.
 	TotalJobs int32 `json:"totalJobs,omitempty"`
-	// RunningJobs is the number of those jobs in Running phase, as of the last
-	// change to the fleet.
+	// RunningJobs is the number of those jobs in Running phase.
 	RunningJobs int32 `json:"runningJobs,omitempty"`
-	// CompletedJobs is the number of those jobs in Succeeded or Failed phase, as
-	// of the last change to the fleet.
+	// CompletedJobs is the number of those jobs in Succeeded or Failed phase.
 	CompletedJobs int32 `json:"completedJobs,omitempty"`
 }
 

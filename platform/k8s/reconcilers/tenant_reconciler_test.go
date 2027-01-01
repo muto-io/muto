@@ -8,8 +8,8 @@ import (
 	"github.com/muto-io/muto/platform/k8s/reconcilers"
 	v1alpha1 "github.com/muto-io/muto/platform/k8s/types/v1alpha1"
 	"github.com/prometheus/client_golang/prometheus/testutil"
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -51,206 +51,63 @@ func TestTenantReconcilerCreatesNamespace(t *testing.T) {
 	}
 }
 
-func TestTenantReconcilerA2AGatewayProvisioned(t *testing.T) {
+// A Tenant stored before the CRD rejected dedicated gateways must still work,
+// and deleting it must not need a manual step.
+func TestTenantReconcilerNeedsNoGatewayAndNoFinalizer(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = v1alpha1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = appsv1.AddToScheme(scheme)
+	_ = corev1.AddToScheme(scheme) // what the operator registers: no appsv1
 
-	tenant := &v1alpha1.Tenant{
-		ObjectMeta: metav1.ObjectMeta{Name: "a2a-tenant"},
-		Spec: v1alpha1.TenantSpec{
-			Namespace:     "a2a-ns",
-			IsolationTier: "dedicated",
-			MessageBus:    v1alpha1.TenantBusSpec{Type: "a2a", Dedicated: true},
-		},
-	}
+	for name, finalizers := range map[string][]string{"new": nil, "old": {"muto.io/tenant-cleanup"}} {
+		t.Run(name, func(t *testing.T) {
+			tenant := &v1alpha1.Tenant{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Finalizers: finalizers},
+				Spec: v1alpha1.TenantSpec{
+					Namespace:     name + "-ns",
+					IsolationTier: "shared",
+					MessageBus:    v1alpha1.TenantBusSpec{Type: "a2a", Dedicated: true},
+				},
+			}
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).
+				WithStatusSubresource(&v1alpha1.Tenant{}).Build()
+			r := &reconcilers.TenantReconciler{Client: fakeClient, Scheme: scheme}
+			key := types.NamespacedName{Name: name}
 
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).
-		WithStatusSubresource(&v1alpha1.Tenant{}).Build()
-	r := &reconcilers.TenantReconciler{Client: fakeClient, Scheme: scheme}
-
-	t.Setenv("MUTO_A2A_GATEWAY_IMAGE", "ghcr.io/a2aprotocol/a2a-gateway:v1.0.0")
-
-	_, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "a2a-tenant"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	dep := &appsv1.Deployment{}
-	if err := fakeClient.Get(context.Background(),
-		types.NamespacedName{Name: "a2a-gateway", Namespace: "a2a-ns"}, dep); err != nil {
-		t.Errorf("a2a-gateway Deployment not created: %v", err)
-	}
-
-	svc := &corev1.Service{}
-	if err := fakeClient.Get(context.Background(),
-		types.NamespacedName{Name: "a2a-gateway", Namespace: "a2a-ns"}, svc); err != nil {
-		t.Errorf("a2a-gateway Service not created: %v", err)
-	}
-	if svc.Spec.Ports[0].Port != 8080 {
-		t.Errorf("expected port 8080, got %d", svc.Spec.Ports[0].Port)
-	}
-
-	sec := &corev1.Secret{}
-	if err := fakeClient.Get(context.Background(),
-		types.NamespacedName{Name: "muto-a2a-token", Namespace: "a2a-ns"}, sec); err != nil {
-		t.Errorf("muto-a2a-token Secret not created: %v", err)
-	}
-	if len(sec.Data["token"]) == 0 {
-		t.Error("expected non-empty token in Secret")
+			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatal(err)
+			}
+			got := &v1alpha1.Tenant{}
+			if err := fakeClient.Get(context.Background(), key, got); err != nil {
+				t.Fatal(err)
+			}
+			if !got.Status.Ready || len(got.Finalizers) != 0 {
+				t.Errorf("ready = %v, finalizers = %v; want ready and none", got.Status.Ready, got.Finalizers)
+			}
+		})
 	}
 }
 
-func TestTenantReconcilerAddsFinalizerOnCreate(t *testing.T) {
+// A Tenant deleted while it carries the old finalizer must go away.
+func TestTenantReconcilerReleasesDeletedTenant(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = v1alpha1.AddToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
 
 	tenant := &v1alpha1.Tenant{
-		ObjectMeta: metav1.ObjectMeta{Name: "finalizer-tenant"},
-		Spec: v1alpha1.TenantSpec{
-			Namespace:     "finalizer-tenant-ns",
-			IsolationTier: "shared",
-			MessageBus:    v1alpha1.TenantBusSpec{Type: "nats"},
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: "gone", Finalizers: []string{"muto.io/tenant-cleanup"}},
+		Spec:       v1alpha1.TenantSpec{Namespace: "gone-ns", IsolationTier: "shared"},
 	}
-
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).
-		WithStatusSubresource(&v1alpha1.Tenant{}).Build()
-	r := &reconcilers.TenantReconciler{Client: fakeClient, Scheme: scheme}
-
-	_, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "finalizer-tenant"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got := &v1alpha1.Tenant{}
-	if err := fakeClient.Get(context.Background(), types.NamespacedName{Name: "finalizer-tenant"}, got); err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, f := range got.Finalizers {
-		if f == "muto.io/tenant-cleanup" {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("expected muto.io/tenant-cleanup finalizer to be added, got finalizers: %v", got.Finalizers)
-	}
-}
-
-func TestTenantReconcilerDeletionCleansUpGatewayAndRemovesFinalizer(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = v1alpha1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = appsv1.AddToScheme(scheme)
-
-	tenant := &v1alpha1.Tenant{
-		ObjectMeta: metav1.ObjectMeta{Name: "deleting-tenant"},
-		Spec: v1alpha1.TenantSpec{
-			Namespace:     "deleting-tenant-ns",
-			IsolationTier: "dedicated",
-			MessageBus:    v1alpha1.TenantBusSpec{Type: "a2a", Dedicated: true},
-		},
-	}
-
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).
-		WithStatusSubresource(&v1alpha1.Tenant{}).Build()
-	r := &reconcilers.TenantReconciler{Client: fakeClient, Scheme: scheme}
-
-	t.Setenv("MUTO_A2A_GATEWAY_IMAGE", "ghcr.io/a2aprotocol/a2a-gateway:v1.0.0")
-
-	// First reconcile: adds finalizer and provisions the gateway resources.
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "deleting-tenant"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	dep := &appsv1.Deployment{}
-	if err := fakeClient.Get(context.Background(),
-		types.NamespacedName{Name: "a2a-gateway", Namespace: "deleting-tenant-ns"}, dep); err != nil {
-		t.Fatalf("expected a2a-gateway Deployment to exist before deletion: %v", err)
-	}
-
-	// Mark the Tenant for deletion. Because the finalizer is present, the
-	// fake client (like a real API server) keeps the object around with a
-	// DeletionTimestamp set instead of deleting it outright.
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).Build()
 	if err := fakeClient.Delete(context.Background(), tenant); err != nil {
 		t.Fatal(err)
 	}
-
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "deleting-tenant"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Gateway resources should be explicitly deleted.
-	err := fakeClient.Get(context.Background(),
-		types.NamespacedName{Name: "a2a-gateway", Namespace: "deleting-tenant-ns"}, dep)
-	if err == nil {
-		t.Error("expected a2a-gateway Deployment to be deleted during tenant finalization")
-	}
-
-	svc := &corev1.Service{}
-	err = fakeClient.Get(context.Background(),
-		types.NamespacedName{Name: "a2a-gateway", Namespace: "deleting-tenant-ns"}, svc)
-	if err == nil {
-		t.Error("expected a2a-gateway Service to be deleted during tenant finalization")
-	}
-
-	sec := &corev1.Secret{}
-	err = fakeClient.Get(context.Background(),
-		types.NamespacedName{Name: "muto-a2a-token", Namespace: "deleting-tenant-ns"}, sec)
-	if err == nil {
-		t.Error("expected muto-a2a-token Secret to be deleted during tenant finalization")
-	}
-
-	// Finalizer removed -> Tenant object itself is now gone.
-	remaining := &v1alpha1.Tenant{}
-	err = fakeClient.Get(context.Background(), types.NamespacedName{Name: "deleting-tenant"}, remaining)
-	if err == nil {
-		t.Errorf("expected tenant to be fully deleted once finalizer is removed, got finalizers: %v", remaining.Finalizers)
-	}
-}
-
-func TestTenantReconcilerA2ANotDedicatedSkipsGateway(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = v1alpha1.AddToScheme(scheme)
-	_ = corev1.AddToScheme(scheme)
-	_ = appsv1.AddToScheme(scheme)
-
-	tenant := &v1alpha1.Tenant{
-		ObjectMeta: metav1.ObjectMeta{Name: "a2a-shared"},
-		Spec: v1alpha1.TenantSpec{
-			Namespace:     "a2a-shared-ns",
-			IsolationTier: "shared",
-			MessageBus:    v1alpha1.TenantBusSpec{Type: "a2a", Dedicated: false},
-		},
-	}
-
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).
-		WithStatusSubresource(&v1alpha1.Tenant{}).Build()
 	r := &reconcilers.TenantReconciler{Client: fakeClient, Scheme: scheme}
-
-	_, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "a2a-shared"},
-	})
-	if err != nil {
+	key := types.NamespacedName{Name: "gone"}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
 		t.Fatal(err)
 	}
-
-	dep := &appsv1.Deployment{}
-	err = fakeClient.Get(context.Background(),
-		types.NamespacedName{Name: "a2a-gateway", Namespace: "a2a-shared-ns"}, dep)
-	if err == nil {
-		t.Error("expected no Deployment for non-dedicated A2A tenant, but one was created")
+	if err := fakeClient.Get(context.Background(), key, &v1alpha1.Tenant{}); !errors.IsNotFound(err) {
+		t.Errorf("tenant still there: %v", err)
 	}
 }
 

@@ -83,14 +83,14 @@ This covers the operator's own work only. An agent that fails isn't started agai
 Reconcilers log as JSON by default. Each line carries controller-runtime's context (`controller`, `namespace`, `name`, `reconcileID`), for example (shortened):
 
 ```json
-{"level":"info","ts":1789206399.456,"msg":"adding tenant finalizer","controller":"tenant","controllerKind":"Tenant","name":"demo-tenant","reconcileID":"c0c3b48e-78e4-42f5-86ae-334acbd8aa8f","tenant":"demo-tenant","finalizer":"muto.io/tenant-cleanup"}
+{"level":"info","ts":1789206399.456,"msg":"Starting workers","controller":"tenant","controllerKind":"Tenant","worker count":1}
 ```
 
 Reconcile counts, errors and durations are exported as `controller_runtime_reconcile_*` metrics; see [Monitoring and Observability](../operations/monitoring-observability.md).
 
 ## Built-in Reconcilers
 
-The operator has three reconcilers. Each watches only its own kind of resource. For reference details, see [Reconcilers Reference](../api/reconcilers.md).
+The operator has three reconcilers. Each watches its own kind of resource; the fleet reconciler also watches `AgentJob`s. For reference details, see [Reconcilers Reference](../api/reconcilers.md).
 
 ### 1. TenantReconciler
 
@@ -99,9 +99,8 @@ Ensures that the tenant's namespace exists.
 **Watches:** Tenant resources
 
 **Reconciliation logic:**
-1. Add the finalizer `muto.io/tenant-cleanup`
-2. Create the namespace in `spec.namespace`, if it doesn't exist
-3. Set `status.ready`
+1. Create the namespace in `spec.namespace`, if it doesn't exist
+2. Set `status.ready`
 
 **Example:**
 ```yaml
@@ -117,8 +116,6 @@ spec:
 ```
 
 The reconciler creates the namespace `tenant-a` with the label `muto.io/tenant: tenant-a`. It creates no RBAC, quotas or network policies, and no CloudFoundry orgs or spaces; [set those up yourself](../configuration/multi-tenant-setup.md#what-you-still-have-to-set-up-yourself).
-
-It also has code for a per-tenant A2A gateway and its cleanup. Neither works at present, which is why [a deleted Tenant needs its finalizer removed by hand](../api-reference/crd-types.md#deletion).
 
 ### 2. AgentJobReconciler
 
@@ -141,13 +138,13 @@ When a job is deleted, the finalizer `muto.io/agentjob-cleanup` makes the reconc
 
 Counts the jobs of a fleet.
 
-**Watches:** AgentFleet resources
+**Watches:** AgentFleet and AgentJob resources
 
 **Reconciliation logic:**
 1. Get each job in `spec.jobRefs`
 2. Write the number of existing, running and finished jobs to the status
 
-It runs when the fleet changes, not when one of its jobs does, so the counts can be out of date.
+It runs when the fleet or one of its jobs changes.
 
 ### Not a Reconciler: EventWatcher
 

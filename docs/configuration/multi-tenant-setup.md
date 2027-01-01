@@ -32,7 +32,7 @@ spec:
 
 - `isolationTier: dedicated` gives a tenant no isolation that `shared` doesn't. On CloudFoundry, isolation is set for the whole operator, see [below](#cloudfoundry-isolation).
 - `messageBus.type: a2a` makes agent Pods refer to a gateway and a Secret that you have to provide; see [A2A tenants](../api-reference/crd-types.md#a2a-tenants).
-- `messageBus.dedicated` is ignored for `nats` and `kafka`. **Don't set it to `true` with `a2a`**, see [A2A gateway](#a2a-gateway).
+- `messageBus.dedicated` is ignored for `nats` and `kafka`, and must not be `true` with `a2a`.
 
 There is no `displayName`, `adminEmail`, `platform`, `quotas`, `isolation`, or `networkPolicies` field. `kubectl apply` rejects a manifest with unknown fields; other clients may have them silently dropped.
 
@@ -50,35 +50,16 @@ The operator accepts any namespace, including one that already exists or that an
 
 ## What the Reconciler Does on Create
 
-1. Adds a finalizer (`muto.io/tenant-cleanup`).
-2. Creates the namespace in `spec.namespace` if it doesn't already exist.
-3. Sets `status.ready: true`.
-
-### A2A gateway
-
-For `messageBus.type: a2a` with `messageBus.dedicated: true`, the reconciler has code that creates a gateway (`Deployment`, `Service` and a `Secret` with a random token) between steps 2 and 3. It doesn't work at present: the operator doesn't register the `Deployment` type, and the chart's `ClusterRole` grants no access to Secrets, Services or Deployments.
-
-Such a Tenant never becomes ready. It can also hold up all other Tenants: the operator handles one Tenant at a time, and waits for access to Secrets without a time limit. If you created one, set `dedicated` to `false` and restart the operator:
-
-```bash
-kubectl patch tenant customer-acme --type merge -p '{"spec":{"messageBus":{"dedicated":false}}}'
-kubectl rollout restart deployment/muto-operator -n muto-system
-```
-
-The Tenant then becomes ready, but with the type `a2a` its agent Pods still refer to the Secret `muto-a2a-token` and can't start without it. Provide the Secret and the gateway yourself, as described in [A2A tenants](../api-reference/crd-types.md#a2a-tenants), or change the type to `nats` if the agents don't need A2A.
-
-Deleting the Tenant doesn't replace the restart: an operator that is already waiting keeps waiting. If you have deleted it already, skip the first command, restart the operator, and [remove the Tenant's finalizer](#what-the-reconciler-does-on-delete).
+1. Creates the namespace in `spec.namespace` if it doesn't already exist.
+2. Sets `status.ready: true`.
 
 ## What the Reconciler Does on Delete
 
-The finalizer is meant to delete the A2A gateway with the Tenant. Because the operator doesn't register the `Deployment` type, this cleanup fails for every Tenant, with or without a gateway, and the Tenant stays in `Terminating`. Remove the finalizer yourself.
-
-Deleting a Tenant does **not** delete its namespace or anything in it. To remove a tenant completely, start with its jobs, while the operator is running:
+Nothing: deleting a Tenant does **not** delete its namespace or anything in it. To remove a tenant completely, start with its jobs, while the operator is running:
 
 ```bash
 kubectl delete agentjobs --all -n tenant-acme
-kubectl delete tenant customer-acme --wait=false
-kubectl patch tenant customer-acme --type merge -p '{"metadata":{"finalizers":null}}'
+kubectl delete tenant customer-acme
 kubectl delete namespace tenant-acme   # deletes everything in it
 ```
 

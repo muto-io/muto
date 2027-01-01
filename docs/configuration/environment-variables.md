@@ -99,13 +99,6 @@ Namespace of the leader election `Lease`. Required when leader election is on an
 export MUTO_LEADER_ELECTION_NAMESPACE=muto-system
 ```
 
-### MUTO_A2A_GATEWAY_IMAGE
-
-**Type:** `string`
-**Default:** (empty)
-
-Container image for the gateway of tenants with `messageBus.type: a2a` and `messageBus.dedicated: true`. Setting it is currently not enough to get a gateway, because [the operator can't create one](./multi-tenant-setup.md#a2a-gateway). Muto publishes no gateway image.
-
 ## CloudFoundry Platform
 
 Read by `cmd/muto-operator` only when `MUTO_PLATFORM=cf`, and passed straight into the CF adapter - none of these use a `MUTO_` prefix.

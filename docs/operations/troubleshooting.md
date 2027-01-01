@@ -106,7 +106,6 @@ kubectl logs -n muto-system deployment/muto-operator --tail=-1 | grep '"controll
 ```
 
 - **`spec.messageBus` is missing**: The schema allows this, but the operator can't process such a Tenant. Set `messageBus.type`, for example to `nats`.
-- **`messageBus.type` is `a2a` and `dedicated` is `true`**: This doesn't work at present, and **can block all other Tenants**. See [A2A gateway](../configuration/multi-tenant-setup.md#a2a-gateway) for the way out, which includes restarting the operator.
 
 If no Tenant becomes ready, look for one of the second kind:
 

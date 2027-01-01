@@ -57,7 +57,11 @@ Both upload `test-results/<suite>/`. A final **E2E Tests Status** job fails unle
 ### Release Workflow (`.github/workflows/release.yml`)
 
 - Push to `main` or a `v*.*.*` tag: builds and pushes the `muto-operator` and `muto-mcp` images to `ghcr.io/muto-io`
-- `v*.*.*` tag only: also packages the Helm chart and pushes it to `oci://ghcr.io/muto-io/charts`
+- `v*.*.*` tag only, each step waiting for the one before:
+    1. Runs the [CI workflow](https://github.com/muto-io/muto/blob/main/.github/workflows/ci.yml); the images are not built if it fails
+    2. Pushes the images, then the Helm chart to `oci://ghcr.io/muto-io/charts`, with the tag (without `v`) as chart version and app version
+    3. Pulls images and chart without logging in, which fails while the packages are private
+    4. Creates the GitHub release with generated notes
 
 ### Documentation Build Workflow (`.github/workflows/pages.yml`)
 

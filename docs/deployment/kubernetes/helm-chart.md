@@ -6,7 +6,7 @@ What the `deploy/helm/muto` chart actually contains and installs today.
 
 - **Chart name:** `muto`
 - **Chart version:** `0.1.0` (`Chart.yaml` `version`)
-- **App version:** `latest` (`Chart.yaml` `appVersion` - the default image tag; see [Image](#image))
+- **App version:** `latest` in the repository (`Chart.yaml` `appVersion` - the default image tag; see [Image](#image)). A released chart has the release's version instead, and the same chart version
 - **Published to:** nowhere yet. `.github/workflows/release.yml`'s `publish-helm` job pushes the chart to `oci://ghcr.io/muto-io/charts`, but only on a `v*.*.*` tag push, and there is no such tag so far. Install it from a clone of the repository:
 
 ```bash
@@ -104,7 +104,7 @@ That's the entire schema - there is no `operator.*`, `webhook.*`, `messagebus.*`
 
 ### Image
 
-`image.tag` is empty by default, which makes the template fall back to `.Chart.AppVersion` (`"latest"`). Pin a real version for production. `release.yml` publishes an image for each commit on `main`, tagged with its short hash; version tags such as `0.1.0` will only exist once there is a release:
+`image.tag` is empty by default, which makes the template fall back to `.Chart.AppVersion`: the release's version in a released chart, `"latest"` when you install from a clone. Pin a real version in that case for production. `release.yml` publishes an image for each commit on `main`, tagged with its short hash; version tags such as `0.1.0` will only exist once there is a release:
 
 ```yaml
 image:

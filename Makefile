@@ -4,6 +4,7 @@ VERSION        ?= $(shell git describe --tags --always --dirty)
 BINARY_DIR     := bin
 CF_TEST_TIMEOUT ?= 10m
 SHELL          := /bin/bash
+LDFLAGS        := -X main.version=$(VERSION)
 
 .PHONY: generate build test-unit test-integration test-integration-k8s test-integration-cf test-e2e test-profile verify-specs kind-up kind-down docker-build docker-push
 
@@ -13,8 +14,8 @@ generate:
 
 build:
 	mkdir -p $(BINARY_DIR)
-	go build -o $(BINARY_DIR)/muto-operator ./cmd/muto-operator
-	go build -o $(BINARY_DIR)/muto-mcp ./cmd/muto-mcp
+	go build -ldflags "$(LDFLAGS)" -o $(BINARY_DIR)/muto-operator ./cmd/muto-operator
+	go build -ldflags "$(LDFLAGS)" -o $(BINARY_DIR)/muto-mcp ./cmd/muto-mcp
 
 test-unit:
 	go test ./... -short -count=1 -coverprofile=coverage.out

@@ -23,6 +23,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// version is set at build time with -ldflags "-X main.version=..."
+var version = "dev"
+
 func main() {
 	os.Exit(run())
 }
@@ -39,6 +42,7 @@ func run() int {
 	}
 	ctrl.SetLogger(logger)
 	log := ctrl.Log.WithName("muto-mcp")
+	log.Info("muto-mcp", "version", version)
 
 	shutdownTracing, err := tracing.Init(context.Background(), "muto-mcp")
 	if err != nil {
@@ -68,7 +72,7 @@ func run() int {
 
 	adapter := tracing.WrapPlatformAdapter(k8sadapter.NewK8sAdapter(c, namespace))
 	sched := tracing.WrapScheduler(scheduler.NewDefaultScheduler(adapter))
-	srv := server.New(sched)
+	srv := server.New(sched, version)
 	srv.SetLimits(tools.Limits{
 		Tenants:    splitList(os.Getenv("MUTO_MCP_ALLOWED_TENANTS")),
 		Registries: splitList(os.Getenv("MUTO_MCP_ALLOWED_IMAGE_REGISTRIES")),

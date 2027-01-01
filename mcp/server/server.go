@@ -21,8 +21,8 @@ type MutoMCPServer struct {
 }
 
 // New creates a new MutoMCPServer wired with all 4 Muto scheduler tools.
-func New(sched scheduler.Scheduler) *MutoMCPServer {
-	srv := mcpserver.NewMCPServer("muto-scheduler", "0.1.0")
+func New(sched scheduler.Scheduler, version string) *MutoMCPServer {
+	srv := mcpserver.NewMCPServer("muto-scheduler", version)
 	h := tools.NewHandlers(sched)
 
 	s := &MutoMCPServer{srv: srv, handlers: h}

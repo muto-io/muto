@@ -68,6 +68,9 @@ func newManager(cfg *rest.Config, metricsAddr, probeAddr string, leaderElect boo
 	return mgr, nil
 }
 
+// version is set at build time with -ldflags "-X main.version=..."
+var version = "dev"
+
 func main() {
 	os.Exit(run())
 }
@@ -84,6 +87,7 @@ func run() int {
 	}
 	ctrl.SetLogger(logger)
 	log := ctrl.Log.WithName("muto-operator")
+	log.Info("muto-operator", "version", version)
 
 	var shutdowns []shutdown.Func
 	defer func() { shutdown.All(context.Background(), log, 5*time.Second, shutdowns...) }()

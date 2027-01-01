@@ -424,7 +424,11 @@ When addressing feedback:
 There is no release yet. `.github/workflows/release.yml` publishes to the GitHub Container Registry (GHCR):
 
 - **On every push to main**: The container images, tagged `latest` and `sha-<short commit>`
-- **On a version tag** (`v*.*.*`, set by maintainers): The container images, tagged with that version without the `v`, and the Helm chart. The chart's version is the one in `deploy/helm/muto/Chart.yaml`, not the one of the tag
+- **On a version tag** (`v*.*.*`, set by maintainers): After the CI checks pass, the container images and then the Helm chart, both versioned with the tag without the `v`, and a GitHub release with generated notes. The released chart installs the images of the same version
+
+New GHCR packages are private. Before it creates the GitHub release, the workflow pulls the images and the chart without logging in. If that fails, make the `muto-operator`, `muto-mcp` and `charts/muto` packages public in the organisation's package settings, then re-run the failed jobs.
+
+If you change the Go dependencies of the product, run `make licenses` to rewrite `THIRD_PARTY_LICENSES`, and update `NOTICE` if a module was added or removed. `go test ./test/docs` tells you what is out of date.
 
 ## Reporting Issues
 

@@ -35,6 +35,10 @@ func (m *mockAdapter) WatchAgent(_ context.Context, _ string) (<-chan agent.Even
 	return ch, nil
 }
 
+func (m *mockAdapter) OwnsAgent(context.Context, string, agent.Owner) (bool, error) {
+	return true, nil
+}
+
 func (m *mockAdapter) AgentStatus(_ context.Context, _ string) (*agent.Event, error) {
 	return nil, nil
 }
@@ -61,6 +65,9 @@ func (m *completingAdapter) WatchAgent(_ context.Context, agentID string) (<-cha
 	return ch, nil
 }
 
+func (m *completingAdapter) OwnsAgent(context.Context, string, agent.Owner) (bool, error) {
+	return true, nil
+}
 func (m *completingAdapter) AgentStatus(_ context.Context, agentID string) (*agent.Event, error) {
 	return &agent.Event{AgentID: agentID, Type: agent.EventCompleted}, nil
 }
@@ -81,6 +88,9 @@ func (m *failingAdapter) WatchAgent(_ context.Context, agentID string) (<-chan a
 	return ch, nil
 }
 
+func (m *failingAdapter) OwnsAgent(context.Context, string, agent.Owner) (bool, error) {
+	return true, nil
+}
 func (m *failingAdapter) AgentStatus(_ context.Context, agentID string) (*agent.Event, error) {
 	return &agent.Event{AgentID: agentID, Type: agent.EventFailed}, nil
 }
@@ -107,6 +117,9 @@ func (m *blockingAdapter) WatchAgent(ctx context.Context, agentID string) (<-cha
 	return ch, nil
 }
 
+func (m *blockingAdapter) OwnsAgent(context.Context, string, agent.Owner) (bool, error) {
+	return true, nil
+}
 func (m *blockingAdapter) AgentStatus(_ context.Context, _ string) (*agent.Event, error) {
 	return nil, nil
 }

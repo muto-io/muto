@@ -45,7 +45,7 @@ On Kubernetes, a tenant is a namespace and a label. On Cloud Foundry, it is an o
 
 **Data residency.** Data is where your cluster, CF foundation, storage and bus are. The operator sends traces and metrics to an outside collector only if you set `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`. Metrics and logs name tenants.
 
-**Backup and recovery.** Follow [Backup and Recovery](./backup-recovery.md). Backups can contain the CF password in the Helm values, so encrypt them and limit who reads them.
+**Backup and recovery.** Follow [Backup and Recovery](./backup-recovery.md). Backups of Secrets contain the CF password, so encrypt them and limit who reads them.
 
 ## Audit and Logging
 

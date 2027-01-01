@@ -42,6 +42,12 @@ func (t *tracedPlatformAdapter) AgentStatus(ctx context.Context, agentID string)
 	})
 }
 
+func (t *tracedPlatformAdapter) OwnsAgent(ctx context.Context, agentID string, owner agent.Owner) (bool, error) {
+	return Wrap(ctx, "PlatformAdapter.OwnsAgent", func(ctx context.Context) (bool, error) {
+		return t.inner.OwnsAgent(ctx, agentID, owner)
+	})
+}
+
 type tracedScheduler struct {
 	inner scheduler.Scheduler
 }

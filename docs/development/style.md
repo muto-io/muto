@@ -304,6 +304,7 @@ type PlatformAdapter interface {
     TerminateAgent(ctx context.Context, agentID string) error
     WatchAgent(ctx context.Context, agentID string) (<-chan agent.Event, error)
     AgentStatus(ctx context.Context, agentID string) (*agent.Event, error)
+    OwnsAgent(ctx context.Context, agentID string, owner agent.Owner) (bool, error)
 }
 ```
 

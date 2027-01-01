@@ -11,7 +11,8 @@ import (
 )
 
 type Handlers struct {
-	sched scheduler.Scheduler
+	sched  scheduler.Scheduler
+	Limits Limits
 }
 
 func NewHandlers(sched scheduler.Scheduler) *Handlers {
@@ -19,6 +20,20 @@ func NewHandlers(sched scheduler.Scheduler) *Handlers {
 }
 
 func (h *Handlers) ScheduleAgentJob(ctx context.Context, jobID, tenantID, image, triggerSource string, ttl int32) error {
+	if err := checkID("job_id", jobID); err != nil {
+		return err
+	}
+	if err := h.Limits.checkTenant(tenantID); err != nil {
+		return err
+	}
+	if err := h.Limits.checkImage(image); err != nil {
+		return err
+	}
+	if h.Limits.TenantExists != nil {
+		if err := h.Limits.TenantExists(ctx, tenantID); err != nil {
+			return fmt.Errorf("tenant %q: %w", tenantID, err)
+		}
+	}
 	topic := tenant.TopicPrefix(tenantID) + jobID
 	job := &agent.Job{
 		ID:       jobID,
@@ -49,6 +64,9 @@ func (h *Handlers) CancelJob(ctx context.Context, jobID string) error {
 }
 
 func (h *Handlers) ListActiveAgents(ctx context.Context, tenantID string) ([]*agent.Job, error) {
+	if err := h.Limits.checkTenant(tenantID); err != nil {
+		return nil, err
+	}
 	return h.sched.ListActive(ctx, tenantID)
 }
 
@@ -63,7 +81,7 @@ type TenantInfo struct {
 // Full tenant configuration (isolation tier, bus type) lives in the Tenant CR - check
 // `kubectl get tenant <id>` for complete details.
 func (h *Handlers) DescribeTenant(ctx context.Context, tenantID string) (*TenantInfo, error) {
-	jobs, err := h.sched.ListActive(ctx, tenantID)
+	jobs, err := h.ListActiveAgents(ctx, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("list active: %w", err)
 	}

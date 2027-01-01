@@ -64,6 +64,13 @@ type Spec struct {
 	JobUID string
 }
 
+// Owner names the job an agent ID was recorded for.
+type Owner struct {
+	Namespace string
+	Job       string
+	UID       string
+}
+
 type Status struct {
 	Phase        Phase
 	ActiveAgents int32

@@ -72,7 +72,7 @@ If the last state of the container is `OOMKilled`, [raise the memory limit](#ope
 The operator is configured only through environment variables, which the chart sets from your Helm values. To see them:
 
 ```bash
-kubectl set env deployment/muto-operator -n muto-system --list   # shows CF_PASSWORD in plain text
+kubectl set env deployment/muto-operator -n muto-system --list   # Secret values show as references
 ```
 
 Correct a wrong value in your `values.yaml`, and [upgrade the release](../deployment/kubernetes/install.md#upgrade-muto).

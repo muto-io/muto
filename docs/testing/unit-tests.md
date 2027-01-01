@@ -120,6 +120,10 @@ func (f *fakeAdapter) AgentStatus(context.Context, string) (*agent.Event, error)
 	return nil, nil // still running
 }
 
+func (f *fakeAdapter) OwnsAgent(context.Context, string, agent.Owner) (bool, error) {
+	return true, nil
+}
+
 func TestScheduleSpawnsOneAgent(t *testing.T) {
 	adapter := &fakeAdapter{}
 	s := scheduler.NewDefaultScheduler(adapter)

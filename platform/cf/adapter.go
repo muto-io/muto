@@ -141,6 +141,23 @@ func (a *CFAdapter) checkTaskStatus(ctx context.Context, agentID string) (*agent
 	return nil, nil
 }
 
+// OwnsAgent accepts a task whose name ends in the owner's job UID, as the names
+// that SpawnAgent gives a job's tasks do.
+func (a *CFAdapter) OwnsAgent(ctx context.Context, agentID string, owner agent.Owner) (bool, error) {
+	// A "<namespace>/<pod>" ID is not a CF task.
+	if strings.Contains(agentID, "/") || owner.UID == "" {
+		return false, nil
+	}
+	task, err := a.client.GetTask(ctx, agentID)
+	if err != nil {
+		if resource.IsResourceNotFoundError(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	return strings.HasSuffix(task.Name, "-"+owner.UID), nil
+}
+
 // WatchAgent polls the CF task state and emits a single event when the task
 // reaches a terminal state, then closes the channel. Cancelling ctx causes the
 // channel to close without an event.

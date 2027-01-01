@@ -83,35 +83,21 @@ Muto reads CF credentials (`CF_API_URL`, `CF_USERNAME`, `CF_PASSWORD`) as plain 
 
 ```bash
 kubectl create secret generic muto-cf-credentials \
-  --from-literal=username=muto-service \
-  --from-literal=password='secure-password' \
+  --from-literal=CF_USERNAME=muto-service \
+  --from-literal=CF_PASSWORD='secure-password' \
   -n muto-system
 ```
 
-In a Deployment you write yourself, refer to it like this:
-
-```yaml
-env:
-- name: CF_USERNAME
-  valueFrom:
-    secretKeyRef:
-      name: muto-cf-credentials
-      key: username
-- name: CF_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      name: muto-cf-credentials
-      key: password
-```
-
-The Helm chart can't do this: its `env` values are plain strings, which end up in the Deployment and in Helm's release data. Leave `env.CF_USERNAME` and `env.CF_PASSWORD` empty, and add the references to the installed Deployment:
+With the Helm chart, name the Secret in `cf.existingSecret`. It must be in the release namespace and have the keys `CF_USERNAME` and `CF_PASSWORD`:
 
 ```bash
-kubectl set env deployment/muto-operator -n muto-system \
-  --from=secret/muto-cf-credentials --prefix=CF_
+helm upgrade --install muto deploy/helm/muto -n muto-system \
+  --set env.MUTO_PLATFORM=cf \
+  --set env.CF_API_URL=https://api.cf.example.com \
+  --set cf.existingSecret=muto-cf-credentials
 ```
 
-With `MUTO_PLATFORM=cf`, the operator may restart until the credentials are there. Check them again after a `helm upgrade`.
+The values then hold only the Secret's name. The chart refuses `env.CF_USERNAME` and `env.CF_PASSWORD`. The operator reads the Secret at startup, so restart it after you change the password. Give it a CF account with only the role Space Developer in the tenants' spaces, not an administrator.
 
 If the operator runs on CloudFoundry, set them with `cf set-env` instead of in the manifest.
 

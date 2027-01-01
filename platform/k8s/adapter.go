@@ -206,6 +206,23 @@ func (a *K8sAdapter) checkPodStatus(ctx context.Context, agentID string) (*agent
 	return nil, nil
 }
 
+// OwnsAgent accepts only a "<namespace>/<pod>" ID in the owner's namespace whose
+// Pod carries the owner's job label.
+func (a *K8sAdapter) OwnsAgent(ctx context.Context, agentID string, owner agent.Owner) (bool, error) {
+	namespace, name, ok := strings.Cut(agentID, "/")
+	if !ok || namespace != owner.Namespace {
+		return false, nil
+	}
+	pod := &corev1.Pod{}
+	if err := a.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, pod); err != nil {
+		if errors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	return pod.Labels["muto.io/job"] == owner.Job, nil
+}
+
 // splitAgentID parses the "<namespace>/<name>" composite ID returned by
 // SpawnAgent. An ID with no "/" falls back to the adapter's own namespace,
 // for backward compatibility with any caller holding a pre-existing bare

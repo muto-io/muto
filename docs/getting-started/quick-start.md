@@ -147,6 +147,8 @@ claude mcp add --scope user muto -- "$PWD/bin/muto-mcp"
 
 For other clients, configure the absolute path of `bin/muto-mcp` as the command of a stdio server.
 
+The server only starts agents for a Tenant that exists, such as `tenant-a` from this guide. [Limit tenants and images](../api-reference/mcp-tools.md#access) if others can influence what the client does.
+
 The client can then:
 - Schedule agent jobs
 - Query job status

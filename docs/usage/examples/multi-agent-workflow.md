@@ -64,22 +64,17 @@ kubectl apply -f tenant.yaml
 kubectl wait tenant/acme-corp --for=jsonpath='{.status.ready}'=true --timeout=60s
 ```
 
-### Allow the Agents to Read the Database Password
+### Give the Agents Access
 
-A job can't pass secrets to its agents. They run as the namespace's `default` ServiceAccount, so allow that to read one Secret:
+A job can't pass secrets to its agents, and agent Pods have no Kubernetes API token, so they can't read a Kubernetes Secret either. Use the identity integration of your cloud for the namespace's `default` ServiceAccount, which the agents run as. This example uses IAM roles for service accounts on EKS: allow the role to use the bucket and to read one secret.
 
 ```bash
-kubectl create secret generic db-credentials -n acme-corp \
-  --from-literal=username=analytics_user \
-  --from-literal=password=secure-password
+aws secretsmanager create-secret --name db-credentials \
+  --secret-string '{"username":"analytics_user","password":"secure-password"}'
 
-kubectl create role read-db-credentials -n acme-corp \
-  --verb=get --resource=secrets --resource-name=db-credentials
-kubectl create rolebinding read-db-credentials -n acme-corp \
-  --role=read-db-credentials --serviceaccount=acme-corp:default
+kubectl annotate serviceaccount default -n acme-corp \
+  eks.amazonaws.com/role-arn=arn:aws:iam::123456789012:role/acme-data-pipeline
 ```
-
-The agents also need access to the bucket. Use the identity integration of your cloud for the same ServiceAccount, such as IAM roles for service accounts on EKS.
 
 ### Set Default Resources
 
@@ -116,13 +111,11 @@ data="s3://company-data/runs/$run"
 
 case "$MUTO_ROLE" in
   extractor)
-    # Read the database credentials through the Kubernetes API
-    sa=/var/run/secrets/kubernetes.io/serviceaccount
-    secret=$(curl -sSf --cacert "$sa/ca.crt" \
-      -H "Authorization: Bearer $(cat "$sa/token")" \
-      "https://kubernetes.default.svc/api/v1/namespaces/$(cat "$sa/namespace")/secrets/db-credentials")
-    DB_USER=$(printf '%s' "$secret" | jq -r '.data.username | @base64d')
-    DB_PASSWORD=$(printf '%s' "$secret" | jq -r '.data.password | @base64d')
+    # The Pod's IAM role allows reading this secret
+    secret=$(aws secretsmanager get-secret-value --secret-id db-credentials \
+      --query SecretString --output text)
+    DB_USER=$(printf '%s' "$secret" | jq -r '.username')
+    DB_PASSWORD=$(printf '%s' "$secret" | jq -r '.password')
     export DB_USER DB_PASSWORD
     exec timeout 30m /app/extract --output "$data/extracted.json"
     ;;
@@ -153,7 +146,7 @@ And this as `Dockerfile`, with your programs in the directory `app`:
 ```dockerfile
 FROM debian:12-slim
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl jq \
+  && apt-get install -y --no-install-recommends awscli ca-certificates jq \
   && rm -rf /var/lib/apt/lists/*
 COPY app/ /app/
 COPY entrypoint.sh /entrypoint.sh

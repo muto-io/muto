@@ -199,7 +199,7 @@ subjects:
   name: acme-users        # a group from your cluster's authentication
 ```
 
-Whoever may `create` `agentjobs` in a namespace can run any image there, as the namespace's `default` ServiceAccount, even without permission to create Pods. Don't give that ServiceAccount more permissions than all those users should have.
+Whoever may `create` `agentjobs` in a namespace can run any image there, as the namespace's `default` ServiceAccount, even without permission to create Pods. Agent Pods don't get its token, but a cloud identity attached to it applies to them, so don't give it more than all those users should have.
 
 (For the RBAC the **operator itself** needs cluster-wide to manage all tenants, see [Security Configuration](./tls-security.md#kubernetes-rbac) - that's the chart-managed `ClusterRole`, a separate thing from the per-tenant `Role` above.)
 

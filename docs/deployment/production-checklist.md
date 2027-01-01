@@ -80,7 +80,6 @@ Only if your agents exchange messages. Muto neither runs a bus nor connects to o
 
 - [ ] Only administrators can create or change Tenants
 - [ ] You know who can create `AgentJob`s in each namespace: they can run any image there
-- [ ] The `default` ServiceAccount of tenant namespaces has no unneeded permissions
 - [ ] The operator's [permissions](../configuration/tls-security.md#kubernetes-rbac) are reviewed
 - [ ] The Kubernetes audit log is on; Muto writes none
 

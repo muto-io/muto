@@ -91,7 +91,7 @@ spec:
   restartPolicy: Never
 ```
 
-That is all Muto sets, except that it gives the image `busybox:latest` a command that sleeps for 30 seconds. The Pod has no resource requests or limits, no security context, no volumes, and runs as the namespace's `default` ServiceAccount. Anything else has to come from the namespace, for example a [`LimitRange`](../usage/best-practices.md#setting-requests-and-limits) for resources.
+That is all Muto sets, except that it gives the image `busybox:latest` a command that sleeps for 30 seconds. The Pod has no resource requests or limits and no volumes, forbids privilege escalation, uses the `RuntimeDefault` seccomp profile, and runs as the namespace's `default` ServiceAccount without its token. Anything else has to come from the namespace, for example a [`LimitRange`](../usage/best-practices.md#setting-requests-and-limits) for resources.
 
 ### Multi-Tenancy in Kubernetes
 

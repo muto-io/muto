@@ -29,7 +29,7 @@ On Kubernetes, a tenant is a namespace and a label. On Cloud Foundry, it is an o
 | Using up the cluster for everyone | Agent Pods get no requests or limits | `ResourceQuota` with `LimitRange`, or CF org and space quotas |
 | Two tenants in one namespace | The operator accepts it | Only administrators create Tenants |
 | Agents started over MCP | They all run in one namespace | [Don't share an MCP server between tenants](../api-reference/mcp-tools.md#limitations) |
-| Breaking out of a container | Muto sets no `securityContext` | Pod security admission, and separate nodes or clusters for tenants who don't trust each other |
+| Breaking out of a container | Agents may run as root | Pod security admission, and separate nodes or clusters for tenants who don't trust each other |
 
 `isolationTier` on a `Tenant` changes none of this.
 
@@ -80,7 +80,6 @@ It is a file for the API server (`--audit-policy-file`), not something to `kubec
 - [ ] A `ResourceQuota`, `LimitRange` and `NetworkPolicy` in each tenant namespace
 - [ ] Pod Security `baseline` enforced on tenant namespaces
 - [ ] An admission policy that limits which images jobs can run
-- [ ] The `default` ServiceAccount of tenant namespaces has no extra permissions
 - [ ] The metrics port is [restricted](../configuration/tls-security.md#metrics-endpoint-exposure)
 - [ ] The operator image is pinned to a version, not `latest`
 - [ ] API audit logging and log collection are on
@@ -91,24 +90,7 @@ kubectl label namespace tenant-acme pod-security.kubernetes.io/enforce=baseline
 
 Don't use `restricted`: it [rejects agent Pods](../architecture/security-model.md#pod-security) unless a policy engine adds the missing fields.
 
-The chart sets no `securityContext` on the operator. The image already runs as non-root. To drop the rest:
-
-```bash
-kubectl patch deployment muto-operator -n muto-system --patch '
-spec:
-  template:
-    spec:
-      containers:
-        - name: muto-operator
-          securityContext:
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-'
-```
-
-A `helm upgrade` can undo the patch, so check it afterwards.
+The chart already runs the operator with a restrictive `securityContext`; see [Pod Security](../architecture/security-model.md#pod-security).
 
 ### Cloud Foundry
 
@@ -135,7 +117,7 @@ The repository runs CodeQL, `govulncheck` and Trivy on every pull request and we
 | C6 Secret handling | Reads CF credentials from the environment | `Secret` objects | Secret manager, rotation |
 | C7 Audit trail | None | API audit log, CF audit events | Policy, retention, review |
 | C8 Logging and monitoring | Structured logs, metrics, traces | Log transport | Collection, alerts |
-| C9 Workload hardening | Non-root operator image | Pod security admission | Image policy, `securityContext` by policy |
+| C9 Workload hardening | Hardened operator pod, no token in agent pods | Pod security admission | Image policy, `securityContext` by policy |
 | C10 Vulnerability management | Scans in CI | Platform patches | Agent image scans, upgrades |
 | C11 Backup and recovery | Stores only its resources | etcd snapshots | Backups, restore drills |
 | C12 Data lifecycle | `ttlAfterCompletion` deletes jobs | - | Retention and erasure in your own stores |

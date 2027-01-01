@@ -31,6 +31,10 @@ func (s *stubAdapter) WatchAgent(ctx context.Context, agentID string) (<-chan ag
 	return ch, nil
 }
 
+func (s *stubAdapter) OwnsAgent(context.Context, string, agent.Owner) (bool, error) {
+	return true, nil
+}
+
 func (s *stubAdapter) AgentStatus(ctx context.Context, agentID string) (*agent.Event, error) {
 	return &agent.Event{AgentID: agentID, Type: agent.EventCompleted}, nil
 }

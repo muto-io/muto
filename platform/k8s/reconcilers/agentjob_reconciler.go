@@ -22,6 +22,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // agentJobFinalizer is added to every AgentJob so that its spawned agents are
@@ -140,10 +141,10 @@ func (r *AgentJobReconciler) reconcilePending(ctx context.Context, job *v1alpha1
 
 	// Roles or replicas removed from the spec since they were spawned.
 	for _, id := range spent {
-		if slices.Contains(ids, id) || !inJobNamespace(job, id) {
+		if slices.Contains(ids, id) {
 			continue
 		}
-		if err := r.Adapter.TerminateAgent(ctx, id); err != nil {
+		if err := r.terminateOwned(ctx, job, id); err != nil {
 			return ctrl.Result{}, goerrors.Join(fmt.Errorf("terminate removed agent %s: %w", id, err),
 				r.trackAgents(ctx, job, spent, spentKeys))
 		}
@@ -198,7 +199,15 @@ func (r *AgentJobReconciler) reconcileRunning(ctx context.Context, job *v1alpha1
 		}
 		result, finished := job.Status.AgentResults[id]
 		if !finished {
-			ev, err := r.Adapter.AgentStatus(ctx, id)
+			owned, err := r.owns(ctx, job, id)
+			if err == nil && !owned {
+				anyFailed = true
+				continue
+			}
+			var ev *agent.Event
+			if err == nil {
+				ev, err = r.Adapter.AgentStatus(ctx, id)
+			}
 			if err != nil {
 				statusErr := fmt.Errorf("agent status %s: %w", id, err)
 				if newResult {
@@ -360,14 +369,35 @@ func (r *AgentJobReconciler) finalizeAgentJob(ctx context.Context, job *v1alpha1
 // terminateAgents terminates every agent tracked for job.
 func (r *AgentJobReconciler) terminateAgents(ctx context.Context, job *v1alpha1.AgentJob) error {
 	for _, id := range job.Status.AgentIDs {
-		if !inJobNamespace(job, id) {
-			continue
-		}
-		if err := r.Adapter.TerminateAgent(ctx, id); err != nil {
+		if err := r.terminateOwned(ctx, job, id); err != nil {
 			return fmt.Errorf("terminate agent %s: %w", id, err)
 		}
 	}
 	return nil
+}
+
+// owns reports whether the tracked agent ID is one of job's own agents. Status
+// is writable by more than the operator, so the ID alone is not trusted.
+func (r *AgentJobReconciler) owns(ctx context.Context, job *v1alpha1.AgentJob, agentID string) (bool, error) {
+	if !inJobNamespace(job, agentID) {
+		return false, nil
+	}
+	owned, err := r.Adapter.OwnsAgent(ctx, agentID, agent.Owner{
+		Namespace: job.Namespace, Job: job.Name, UID: string(job.UID),
+	})
+	if err == nil && !owned {
+		log.FromContext(ctx).Info("ignoring an agent that is not this job's", "agentjob", job.Name, "agent", agentID)
+	}
+	return owned, err
+}
+
+// terminateOwned terminates the agent if it is one of job's own.
+func (r *AgentJobReconciler) terminateOwned(ctx context.Context, job *v1alpha1.AgentJob, agentID string) error {
+	owned, err := r.owns(ctx, job, agentID)
+	if err != nil || !owned {
+		return err
+	}
+	return r.Adapter.TerminateAgent(ctx, agentID)
 }
 
 // inJobNamespace reports whether the operator may act on a tracked agent ID.

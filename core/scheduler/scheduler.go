@@ -16,6 +16,9 @@ type PlatformAdapter interface {
 	// AgentStatus returns nil, nil while the agent is still running, or a
 	// terminal event (EventCompleted/EventFailed) once it has finished.
 	AgentStatus(ctx context.Context, agentID string) (*agent.Event, error)
+	// OwnsAgent reports whether the agent may be acted on for owner. An agent
+	// that no longer exists may: there is nothing left to protect.
+	OwnsAgent(ctx context.Context, agentID string, owner agent.Owner) (bool, error)
 }
 
 type Scheduler interface {

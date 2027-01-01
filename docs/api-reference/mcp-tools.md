@@ -22,7 +22,7 @@ The server has its own scheduler, separate from the operator. Know these limits 
 - **No automatic cleanup.** `ttl` is accepted but not acted on.
 - **Jobs are kept in memory only.** When the server stops, it forgets them, but their Pods stay. An MCP client usually starts its own server process, so a new session doesn't know the jobs of an earlier one, and two clients don't see each other's jobs.
 - **One namespace.** All Pods go to the namespace in `MUTO_NAMESPACE` (default `default`), whatever namespace the Tenant has. The namespace must exist.
-- **Tenants aren't checked.** Any `tenant_id` is accepted, whether or not a Tenant with that name exists.
+- **The Tenant is only checked for existence.** Its namespace, isolation and readiness aren't used.
 - **One agent per job.** Its role is always `worker`. For several agents, a message bus topic or automatic cleanup, create an [`AgentJob`](./crd-types.md#agentjob) instead.
 
 The agent's container gets `MUTO_TENANT` and `MUTO_ROLE`, but no job ID, topic or A2A variables.
@@ -49,9 +49,9 @@ For other clients, configure the absolute path of `bin/muto-mcp` as the command 
 
 ### Access
 
-The server uses your kubeconfig and its current context, or the service account when it runs in a Pod. It needs permission to `create`, `get` and `delete` Pods in its namespace.
+The server uses your kubeconfig and its current context, or the service account when it runs in a Pod. It needs permission to `create`, `get` and `delete` Pods in its namespace, and to `get` Tenants (`tenants.muto.io`, cluster-wide).
 
-It has no authentication or permission checks of its own: whoever can use the client can start any image, for any tenant ID, with those permissions. To restrict that, give the server a kubeconfig with fewer permissions.
+It has no authentication: whoever can use the client acts with those permissions. The server refuses a job for a Tenant that doesn't exist, and requires `job_id` and `tenant_id` to be at most 63 lowercase letters, digits and hyphens. To restrict it further, set [`MUTO_MCP_ALLOWED_TENANTS`](../configuration/environment-variables.md#muto_mcp_allowed_tenants) and [`MUTO_MCP_ALLOWED_IMAGE_REGISTRIES`](../configuration/environment-variables.md#muto_mcp_allowed_image_registries). Without them, any image can be started for any Tenant. An AI client can be talked into doing that by text it reads, so set both where that matters.
 
 ---
 
@@ -77,7 +77,7 @@ Creates the Pod and returns. It doesn't wait until the agent runs or has finishe
 | Argument | Type | Meaning |
 |---|---|---|
 | `job_id` | string | Your name for the job, for the other tools. Must be new for this server process, across all tenants; cancelling a job doesn't free its ID. It isn't written to the Pod. |
-| `tenant_id` | string | Becomes part of the Pod name, so use lowercase letters, digits and hyphens. |
+| `tenant_id` | string | Name of an existing Tenant. Becomes part of the Pod name. |
 | `image` | string | Container image. Its own entrypoint runs; you can't pass a command, arguments or environment variables. |
 | `trigger_source` | string | Accepted but not acted on. `list_active_agents` shows it again. The job always starts right away. |
 | `ttl` | number | Accepted but not acted on. A value below 0 is rejected. Use `0`. |
@@ -106,6 +106,8 @@ Common errors:
 |---|---|
 | `pods "muto-tenant-a-worker" already exists` | The tenant's previous Pod is still there. See [Run the next job](#run-the-next-job). |
 | `job "summarise-42" already scheduled` | This server has already used the ID. Choose another one. |
+| `tenant "...": ... not found` | No Tenant with that name exists. |
+| `is not allowed on this server`, `not from an allowed registry` | The server's [allow-lists](#access) exclude the tenant or image. |
 | `namespaces "..." not found` | The namespace in `MUTO_NAMESPACE` doesn't exist. |
 
 An image that can't be pulled gives no error: the job stays `Running`. Check the Pod with `kubectl describe pod`.

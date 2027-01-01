@@ -63,6 +63,17 @@ Both upload `test-results/<suite>/`. A final **E2E Tests Status** job fails unle
     3. Pulls images and chart without logging in, which fails while the packages are private
     4. Creates the GitHub release with generated notes
 
+The images and the chart are signed keyless with [cosign](https://github.com/sigstore/cosign), and the images carry an SBOM. Verify a release with cosign 3:
+
+```bash
+cosign verify ghcr.io/muto-io/muto-operator:<version> \
+  --certificate-identity-regexp '^https://github.com/muto-io/muto/\.github/workflows/release\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+docker buildx imagetools inspect ghcr.io/muto-io/muto-operator:<version> --format '{{ json .SBOM }}'
+```
+
+Actions are pinned to commits and base images to digests. Dependabot updates both. The `kind` and Helm versions in the workflows are updated by hand.
+
 ### Documentation Build Workflow (`.github/workflows/pages.yml`)
 
 Builds and deploys documentation to GitHub Pages.
@@ -113,7 +124,7 @@ Requires the `SLACK_WEBHOOK_URL` repository secret; without it the job logs a no
 ### Dependabot Workflow (`.github/workflows/dependabot-auto-merge.yaml`)
 
 For pull requests opened by Dependabot:
-- Patch and minor updates are approved and get auto-merge (squash) enabled; they merge once the branch requirements are met
+- Patch and minor updates get auto-merge (squash) enabled; they merge once a maintainer has approved them and the other branch requirements are met
 - Major updates are left for manual review, and so are grouped updates, whose title names no versions
 
 ### SLA Monitor Workflow (`.github/workflows/sla-monitor.yaml`)

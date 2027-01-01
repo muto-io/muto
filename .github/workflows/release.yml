@@ -23,12 +23,19 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write # keyless signing
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The default builder can't attach an SBOM.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Set up cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Log in to ghcr.io
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -36,7 +43,7 @@ jobs:
 
       - name: Docker metadata (operator)
         id: meta-operator
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/muto-io/muto-operator
           tags: |
@@ -46,7 +53,8 @@ jobs:
             type=sha,prefix=sha-
 
       - name: Build & push operator
-        uses: docker/build-push-action@v7
+        id: build-operator
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile.operator
@@ -54,10 +62,16 @@ jobs:
           tags: ${{ steps.meta-operator.outputs.tags }}
           labels: ${{ steps.meta-operator.outputs.labels }}
           build-args: VERSION=${{ github.ref_name }}
+          sbom: true
+
+      - name: Sign operator
+        env:
+          DIGEST: ${{ steps.build-operator.outputs.digest }}
+        run: cosign sign --yes "ghcr.io/muto-io/muto-operator@$DIGEST"
 
       - name: Docker metadata (mcp)
         id: meta-mcp
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/muto-io/muto-mcp
           tags: |
@@ -67,7 +81,8 @@ jobs:
             type=sha,prefix=sha-
 
       - name: Build & push mcp
-        uses: docker/build-push-action@v7
+        id: build-mcp
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile.mcp
@@ -75,6 +90,12 @@ jobs:
           tags: ${{ steps.meta-mcp.outputs.tags }}
           labels: ${{ steps.meta-mcp.outputs.labels }}
           build-args: VERSION=${{ github.ref_name }}
+          sbom: true
+
+      - name: Sign mcp
+        env:
+          DIGEST: ${{ steps.build-mcp.outputs.digest }}
+        run: cosign sign --yes "ghcr.io/muto-io/muto-mcp@$DIGEST"
 
   publish-helm:
     name: Publish Helm Chart
@@ -85,17 +106,21 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write # keyless signing
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: latest
+          version: v4.3.3
+
+      - name: Set up cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Log in to ghcr.io
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -106,9 +131,11 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           helm package deploy/helm/muto --version "$version" --app-version "$version"
 
-      - name: Push Helm chart to OCI registry
+      - name: Push and sign Helm chart
         run: |
-          helm push muto-*.tgz oci://ghcr.io/muto-io/charts
+          helm push muto-*.tgz oci://ghcr.io/muto-io/charts 2>&1 | tee push.log
+          digest=$(awk '/^Digest:/ {print $2}' push.log)
+          cosign sign --yes "ghcr.io/muto-io/charts/muto@$digest"
 
   # New GHCR packages are private. Fails until they are public; then re-run the
   # failed jobs.
@@ -120,9 +147,9 @@ jobs:
     permissions: {}
     steps:
       - name: Set up Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: latest
+          version: v4.3.3
 
       - name: Pull without logging in
         run: |

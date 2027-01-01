@@ -122,7 +122,7 @@ On Kubernetes the job name and tenant name become label values, so keep each to 
 | `activeAgents` | integer | Number of agents started. Removed from the status when the job finishes, not reduced as each agent finishes. |
 | `startedAt` | timestamp | When all agents had been created and the job became `Running`. |
 | `completedAt` | timestamp | When the job became `Succeeded` or `Failed`. |
-| `agentIDs` | list of strings | ID of each agent: `<namespace>/<pod>` on Kubernetes, the task GUID on Cloud Foundry. |
+| `agentIDs` | list of strings | ID of each agent: `<namespace>/<pod>` on Kubernetes, the task GUID on Cloud Foundry. The operator acts only on the job's own agents; any other ID counts as a failed agent. |
 | `agentKeys` | list of strings | `<role>/<index>` of each entry in `agentIDs`, in the same order. |
 | `agentResults` | map | `Succeeded` or `Failed` for each finished agent ID. |
 

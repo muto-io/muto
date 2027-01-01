@@ -35,6 +35,7 @@ All platform adapters implement `PlatformAdapter` from `core/scheduler`, which w
 - **SpawnAgent** - Start one agent and return its ID
 - **TerminateAgent** - Stop an agent
 - **AgentStatus** - Return nothing while the agent runs, or how it finished
+- **OwnsAgent** - Report whether an agent ID belongs to a job. The operator asks before it polls or terminates an ID from `status.agentIDs`, and skips one that doesn't
 - **WatchAgent** - Return a channel that receives the agent's result. Only the scheduler of the MCP server uses it; the operator calls `AgentStatus`
 
 Each adapter translates an agent into a platform-specific resource (a K8s Pod or a CF task).

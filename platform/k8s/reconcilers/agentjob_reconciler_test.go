@@ -38,8 +38,9 @@ type fakeAdapter struct {
 	failSpawn  int   // 1-based SpawnAgent call that fails once; 0 = never
 	spawnErr   error // error of that failure; nil = a generic one
 	statusErr  map[string]error
-	polls      map[string]int // AgentStatus calls per agent ID
-	specs      []agent.Spec   // every SpawnAgent call
+	polls      map[string]int  // AgentStatus calls per agent ID
+	specs      []agent.Spec    // every SpawnAgent call
+	foreign    map[string]bool // IDs that belong to nobody's job here
 }
 
 func newFakeAdapter() *fakeAdapter {
@@ -89,6 +90,10 @@ func (f *fakeAdapter) AgentStatus(_ context.Context, id string) (*agent.Event, e
 		return nil, nil
 	}
 	return &agent.Event{AgentID: id, Type: state}, nil
+}
+
+func (f *fakeAdapter) OwnsAgent(_ context.Context, id string, _ agent.Owner) (bool, error) {
+	return !f.foreign[id], nil
 }
 
 func (f *fakeAdapter) complete(id string) {
@@ -1225,5 +1230,39 @@ func TestAgentJobReconcilerRequeuesWhileAgentNotReady(t *testing.T) {
 	}
 	if len(got.Status.AgentIDs) != 1 || got.Status.Phase != "Pending" {
 		t.Fatalf("expected the spawned agent tracked on a Pending job, got %q %v", got.Status.Phase, got.Status.AgentIDs)
+	}
+}
+
+// Status is writable by more than the operator: an ID that is not one of the
+// job's own agents must never be terminated, and fails the job.
+func TestAgentJobReconcilerIgnoresAgentsOfOthers(t *testing.T) {
+	for _, phase := range []string{"Running", "Terminating"} {
+		t.Run(phase, func(t *testing.T) {
+			_, job, scheme := pendingFixture("spawn-ns")
+			job.Finalizers = []string{"muto.io/agentjob-cleanup"}
+			job.Status = v1alpha1.AgentJobStatus{Phase: phase, AgentIDs: []string{"victim"}}
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).
+				WithStatusSubresource(&v1alpha1.AgentJob{}).Build()
+			adapter := newFakeAdapter()
+			adapter.foreign = map[string]bool{"victim": true}
+			r := &reconcilers.AgentJobReconciler{Client: fakeClient, Scheme: scheme, Adapter: adapter}
+			key := types.NamespacedName{Name: "spawn-job", Namespace: "spawn-ns"}
+
+			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatal(err)
+			}
+			if len(adapter.terminated) != 0 || adapter.polls["victim"] != 0 {
+				t.Fatalf("acted on a foreign agent: terminated %v, polls %v", adapter.terminated, adapter.polls)
+			}
+			if phase == "Running" {
+				got := &v1alpha1.AgentJob{}
+				if err := fakeClient.Get(context.Background(), key, got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Status.Phase != "Failed" {
+					t.Errorf("phase = %q, want Failed", got.Status.Phase)
+				}
+			}
+		})
 	}
 }

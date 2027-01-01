@@ -96,7 +96,7 @@ Copy the directory to storage outside the cluster, for example:
 aws s3 cp --recursive muto-backup-<time>/ s3://<bucket>/muto-backup-<time>/
 ```
 
-- `values.yaml` contains your Cloud Foundry password if you set it with `env.CF_PASSWORD`. Encrypt the storage and limit who can read it.
+- A backup of the `cf.existingSecret` Secret contains your Cloud Foundry password. Encrypt the storage and limit who can read it.
 - Let the storage delete old backups, for example with a lifecycle rule limited to this prefix. A delete command in the backup script can remove your good backups if it is wrong.
 - To run the script regularly, use a scheduler on a machine that has access to the cluster, and alert when it fails.
 

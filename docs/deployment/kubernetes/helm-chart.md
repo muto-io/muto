@@ -68,10 +68,11 @@ env:                     # becomes the operator container's env vars - see Envir
   MUTO_LOG_LEVEL: info
   MUTO_LOG_FORMAT: json
   CF_API_URL: ""
-  CF_USERNAME: ""
-  CF_PASSWORD: ""
   CF_ISOLATION_TIER: dedicated
   CF_SHARED_ORG: ""
+
+cf:
+  existingSecret: ""     # Secret with CF_USERNAME and CF_PASSWORD, for MUTO_PLATFORM=cf
 
 resources:
   limits: { cpu: 500m, memory: 128Mi }

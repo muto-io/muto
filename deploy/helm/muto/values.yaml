@@ -28,10 +28,14 @@ env:
   MUTO_LOG_FORMAT: json
   # CF platform vars - only used when MUTO_PLATFORM=cf
   CF_API_URL: ""
-  CF_USERNAME: ""
-  CF_PASSWORD: ""
   CF_ISOLATION_TIER: dedicated
   CF_SHARED_ORG: ""
+
+# CF credentials, needed with MUTO_PLATFORM=cf
+cf:
+  # Name of a Secret in the release namespace with the keys CF_USERNAME and
+  # CF_PASSWORD
+  existingSecret: ""
 
 resources:
   limits:

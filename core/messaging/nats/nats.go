@@ -3,6 +3,7 @@ package nats
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -26,7 +27,16 @@ type NATSBus struct {
 
 func New(cfg *messaging.Config) (*NATSBus, error) {
 	url := strings.Join(cfg.URLs, ",")
+	// A "tls://" URL makes the client require TLS by itself.
+	encrypted := cfg.TLS != nil || len(cfg.URLs) > 0 && !slices.ContainsFunc(cfg.URLs,
+		func(u string) bool { return !strings.HasPrefix(u, "tls://") })
+	if err := cfg.CheckAuth(encrypted); err != nil {
+		return nil, fmt.Errorf("nats: %w", err)
+	}
 	opts := []natsgo.Option{}
+	if cfg.TLS != nil {
+		opts = append(opts, natsgo.Secure(cfg.TLS))
+	}
 	if cfg.Username != "" {
 		opts = append(opts, natsgo.UserInfo(cfg.Username, cfg.Password))
 	}

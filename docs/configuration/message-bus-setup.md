@@ -64,7 +64,9 @@ func main() {
 
 For Kafka, import `core/messaging/kafka`, use `messaging.BusTypeKafka`, and give the brokers as `host:port`.
 
-`messaging.Config` has the fields `URLs`, `Username` and `Password`, and nothing else: no TLS, and no settings for reconnects, partitions or replication. If you need more, use a NATS or Kafka client library directly.
+`messaging.Config` has the fields `URLs`, `Username`, `Password`, `TLS` and `AllowInsecureAuth`, and nothing else: no settings for reconnects, partitions or replication. If you need more, use a NATS or Kafka client library directly.
+
+Set `TLS` to a `*tls.Config` to encrypt the connection, such as `&tls.Config{MinVersion: tls.VersionTLS12}` for a broker with a publicly trusted certificate. NATS also uses TLS for `tls://` URLs. A `Username` without TLS is an error, because the password would travel unencrypted; set `AllowInsecureAuth` if the network already protects it.
 
 - **NATS**: uses JetStream, but doesn't create a stream. Create one that covers your topic first, otherwise `Publish` and `Subscribe` fail. The chart above installs a Pod with the [NATS CLI](https://github.com/nats-io/natscli) for this:
 

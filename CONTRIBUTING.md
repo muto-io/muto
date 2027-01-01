@@ -428,7 +428,7 @@ There is no release yet. `.github/workflows/release.yml` publishes to the GitHub
 
 New GHCR packages are private. Before it creates the GitHub release, the workflow pulls the images and the chart without logging in. If that fails, make the `muto-operator`, `muto-mcp` and `charts/muto` packages public in the organisation's package settings, then re-run the failed jobs.
 
-If you add or remove a Go dependency of the product, update `NOTICE`. `go test ./test/docs` tells you which modules differ.
+If you change the Go dependencies of the product, run `make licenses` to rewrite `THIRD_PARTY_LICENSES`, and update `NOTICE` if a module was added or removed. `go test ./test/docs` tells you what is out of date.
 
 ## Reporting Issues
 

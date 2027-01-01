@@ -19,7 +19,8 @@ limitations under the License.
 ===
 
 Third-party Go modules compiled into Muto or its packages, with the licenses
-found in each module. The source of each is at its module path.
+found in each module. The source of each is at its module path, and the full
+license texts are in THIRD_PARTY_LICENSES.
 
 - github.com/IBM/sarama: MIT
 - github.com/beorn7/perks: MIT

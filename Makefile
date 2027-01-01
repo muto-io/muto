@@ -6,7 +6,7 @@ CF_TEST_TIMEOUT ?= 10m
 SHELL          := /bin/bash
 LDFLAGS        := -X main.version=$(VERSION)
 
-.PHONY: generate build test-unit test-integration test-integration-k8s test-integration-cf test-e2e test-profile verify-specs kind-up kind-down docker-build docker-push
+.PHONY: generate build test-unit test-integration test-integration-k8s test-integration-cf test-e2e licenses test-profile verify-specs kind-up kind-down docker-build docker-push
 
 generate:
 	$(CONTROLLER_GEN) crd paths="./platform/k8s/types/..." output:crd:artifacts:config=deploy/crds
@@ -19,6 +19,10 @@ build:
 
 test-unit:
 	go test ./... -short -count=1 -coverprofile=coverage.out
+
+# Rewrites THIRD_PARTY_LICENSES; run it after changing dependencies.
+licenses:
+	go test ./test/docs -run ThirdParty -count=1 -update
 
 test-integration-k8s:
 	mkdir -p test-results/k8s

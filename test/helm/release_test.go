@@ -62,3 +62,12 @@ func TestReleaseChartIsVersionedFromTag(t *testing.T) {
 		}
 	}
 }
+
+// The images carry the binaries, so they need the license texts.
+func TestImagesShipLicenses(t *testing.T) {
+	for _, path := range []string{"../../Dockerfile.operator", "../../Dockerfile.mcp"} {
+		if !strings.Contains(readFile(t, path), "\nCOPY LICENSE NOTICE THIRD_PARTY_LICENSES /\n") {
+			t.Errorf("%s: does not copy the license files", path)
+		}
+	}
+}

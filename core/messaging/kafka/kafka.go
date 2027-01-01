@@ -25,7 +25,14 @@ type KafkaBus struct {
 }
 
 func New(cfg *messaging.Config) (*KafkaBus, error) {
+	if err := cfg.CheckAuth(cfg.TLS != nil); err != nil {
+		return nil, fmt.Errorf("kafka: %w", err)
+	}
 	scfg := sarama.NewConfig()
+	if cfg.TLS != nil {
+		scfg.Net.TLS.Enable = true
+		scfg.Net.TLS.Config = cfg.TLS
+	}
 	scfg.Producer.Return.Successes = true
 	if cfg.Username != "" {
 		scfg.Net.SASL.Enable = true

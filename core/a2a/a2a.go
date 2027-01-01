@@ -1,5 +1,7 @@
 package a2a
 
+import "time"
+
 // BusTypeA2A is the string identifier for the A2A message bus type used in
 // Tenant CRDs. A2A uses request/reply HTTP semantics (SendTask / GetTaskStatus)
 // rather than the pub/sub MessageBus interface used by NATS and Kafka - it is
@@ -11,4 +13,6 @@ const BusTypeA2A = "a2a"
 type Config struct {
 	GatewayURL string
 	AuthToken  string
+	// Timeout limits each request; 0 means 30 seconds.
+	Timeout time.Duration
 }

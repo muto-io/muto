@@ -8,9 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
+
+const maxResponseBytes = 10 << 20
 
 // A2AClient sends tasks to agents via an A2A gateway.
 type A2AClient struct {
@@ -31,10 +35,14 @@ func New(cfg *Config) (*A2AClient, error) {
 	if cfg.GatewayURL == "" {
 		return nil, fmt.Errorf("a2a: GatewayURL must not be empty")
 	}
+	timeout := cfg.Timeout
+	if timeout == 0 {
+		timeout = 30 * time.Second
+	}
 	return &A2AClient{
 		gatewayURL: cfg.GatewayURL,
 		authToken:  cfg.AuthToken,
-		httpClient: &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)},
+		httpClient: &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport), Timeout: timeout},
 	}, nil
 }
 
@@ -59,8 +67,12 @@ func (c *A2AClient) SendTask(ctx context.Context, agentID string, payload []byte
 
 // GetTaskStatus polls the current state of a task from the gateway.
 func (c *A2AClient) GetTaskStatus(ctx context.Context, taskID string) (*TaskResult, error) {
+	// Escaping leaves dots alone, and "." or ".." would change the path.
+	if taskID == "" || taskID == "." || taskID == ".." {
+		return nil, fmt.Errorf("a2a: invalid task ID %q", taskID)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("%s/tasks/%s/status", c.gatewayURL, taskID), nil)
+		fmt.Sprintf("%s/tasks/%s/status", c.gatewayURL, url.PathEscape(taskID)), nil)
 	if err != nil {
 		return nil, fmt.Errorf("a2a: create request: %w", err)
 	}
@@ -85,9 +97,12 @@ func (c *A2AClient) doRequest(req *http.Request) (*TaskResult, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("a2a: gateway returned %d", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("a2a: read response: %w", err)
+	}
+	if len(raw) > maxResponseBytes {
+		return nil, fmt.Errorf("a2a: response is larger than %d bytes", maxResponseBytes)
 	}
 	var gr gatewayResponse
 	if err := json.Unmarshal(raw, &gr); err != nil {

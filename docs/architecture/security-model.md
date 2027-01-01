@@ -26,7 +26,7 @@ Muto has no authentication or authorization layer of its own - no OIDC integrati
 - Kubernetes API traffic (`kubectl`, the operator's own client-go calls) gets whatever TLS `kube-apiserver` already terminates - unrelated to Muto, works the same with or without it installed.
 - CloudFoundry API traffic gets whatever TLS the `CF_API_URL` endpoint provides; there's no app-level TLS configuration in the CF adapter.
 - Muto itself ships no TLS or mTLS of its own, no admission webhooks, and no cert-manager integration. See [Security Configuration](../configuration/tls-security.md#known-limitations) for the full list and what to use instead (service mesh, ingress-level TLS termination, NetworkPolicy).
-- The operator and the MCP server don't connect to a message bus; your agents do. Muto's optional Go packages for NATS and Kafka have no TLS settings, so agents that need TLS should use a client library directly. See [Message Bus Setup](../configuration/message-bus-setup.md#using-mutos-go-packages-in-an-agent).
+- The operator and the MCP server don't connect to a message bus; your agents do. Muto's optional Go packages for NATS and Kafka support TLS; agents have to turn it on. See [Message Bus Setup](../configuration/message-bus-setup.md#using-mutos-go-packages-in-an-agent).
 
 ## Secrets
 

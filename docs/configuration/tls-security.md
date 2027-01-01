@@ -9,7 +9,7 @@ Muto has no TLS or mTLS layer of its own, no admission webhooks, and no cert-man
 - **Kubernetes RBAC** - real, via static Helm-templated manifests.
 - **Metrics endpoint** - plain HTTP, no TLS, no authentication.
 - **CloudFoundry API calls** - whatever TLS the `CF_API_URL` endpoint itself provides; no app-level TLS configuration.
-- **Message bus connections** - none from Muto itself; your agents make them. Muto's optional Go packages for NATS and Kafka support a username and password, but no TLS (see [Message Bus Setup](./message-bus-setup.md#using-mutos-go-packages-in-an-agent)).
+- **Message bus connections** - none from Muto itself; your agents make them. Muto's optional Go packages for NATS and Kafka support TLS, and refuse to send a password without it unless told to (see [Message Bus Setup](./message-bus-setup.md#using-mutos-go-packages-in-an-agent)).
 
 If you need TLS between components, it has to come from outside Muto: a service mesh, an Ingress/Gateway TLS termination point, or NetworkPolicy-based network isolation.
 

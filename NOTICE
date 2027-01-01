@@ -18,50 +18,310 @@ limitations under the License.
 
 ===
 
-This product includes the following third-party components:
+Third-party Go modules compiled into Muto or its packages, with the licenses
+found in each module. The source of each is at its module path, and the full
+license texts are in THIRD_PARTY_LICENSES.
 
-1. controller-runtime (sigs.k8s.io/controller-runtime)
-   License: Apache 2.0
-   https://github.com/kubernetes-sigs/controller-runtime
-
-2. client-go (k8s.io/client-go)
-   License: Apache 2.0
-   https://github.com/kubernetes/client-go
-
-3. apimachinery (k8s.io/apimachinery)
-   License: Apache 2.0
-   https://github.com/kubernetes/apimachinery
-
-4. go-cfclient (github.com/cloudfoundry-community/go-cfclient)
-   License: Apache 2.0
-   https://github.com/cloudfoundry-community/go-cfclient
-
-5. NATS client library (github.com/nats-io/nats.go)
-   License: Apache 2.0
-   https://github.com/nats-io/nats.go
-
-6. Sarama (Apache Kafka client library) (github.com/Shopify/sarama)
-   License: Apache 2.0
-   https://github.com/Shopify/sarama
-
-7. Ginkgo (github.com/onsi/ginkgo/v2)
-   License: MIT
-   https://github.com/onsi/ginkgo
-
-8. Gomega (github.com/onsi/gomega)
-   License: MIT
-   https://github.com/onsi/gomega
-
-9. mcp-go (github.com/mark3labs/mcp-go)
-   License: MIT
-   https://github.com/mark3labs/mcp-go
-
-10. testcontainers-go (github.com/testcontainers/testcontainers-go)
-    License: Mozilla Public License 2.0
-    https://github.com/testcontainers/testcontainers-go
-
-See LICENSE file in the root directory of this distribution for full license details.
+- github.com/IBM/sarama: MIT
+- github.com/beorn7/perks: MIT
+- github.com/cenkalti/backoff/v7: MIT
+- github.com/cespare/xxhash/v2: MIT
+- github.com/cloudfoundry/go-cfclient/v3: MIT
+- github.com/davecgh/go-spew: ISC
+- github.com/eapache/go-resiliency: MIT
+- github.com/evanphx/json-patch/v5: BSD-3-Clause
+- github.com/felixge/httpsnoop: MIT
+- github.com/fsnotify/fsnotify: BSD-3-Clause
+- github.com/fxamacker/cbor/v2: MIT
+- github.com/go-logr/logr: Apache-2.0
+- github.com/go-logr/stdr: Apache-2.0
+- github.com/go-logr/zapr: Apache-2.0
+- github.com/go-openapi/jsonpointer: Apache-2.0
+- github.com/go-openapi/jsonreference: Apache-2.0
+- github.com/go-openapi/swag/conv: Apache-2.0
+- github.com/go-openapi/swag/jsonutils: Apache-2.0
+- github.com/go-openapi/swag/pools: Apache-2.0
+- github.com/go-openapi/swag/typeutils: Apache-2.0
+- github.com/google/gnostic-models: Apache-2.0
+- github.com/google/jsonschema-go: MIT
+- github.com/google/uuid: BSD-3-Clause
+- github.com/grpc-ecosystem/grpc-gateway/v2: BSD-3-Clause
+- github.com/hashicorp/go-uuid: MPL-2.0
+- github.com/jcmturner/aescts/v2: Apache-2.0
+- github.com/jcmturner/dnsutils/v2: Apache-2.0
+- github.com/jcmturner/gofork: BSD-3-Clause
+- github.com/jcmturner/gokrb5/v8: Apache-2.0
+- github.com/jcmturner/rpc/v2: Apache-2.0
+- github.com/klauspost/compress: Apache-2.0, MIT, BSD-3-Clause
+- github.com/mark3labs/mcp-go: MIT
+- github.com/munnerz/goautoneg: BSD-3-Clause
+- github.com/nats-io/nats.go: Apache-2.0
+- github.com/nats-io/nkeys: Apache-2.0
+- github.com/nats-io/nuid: Apache-2.0
+- github.com/pandatix/go-abnf: MIT
+- github.com/pierrec/lz4/v4: BSD-3-Clause
+- github.com/pmezard/go-difflib: BSD-3-Clause
+- github.com/prometheus/client_golang: Apache-2.0
+- github.com/prometheus/client_model: Apache-2.0
+- github.com/prometheus/common: Apache-2.0
+- github.com/prometheus/procfs: Apache-2.0
+- github.com/rcrowley/go-metrics: BSD-2-Clause
+- github.com/santhosh-tekuri/jsonschema/v6: Apache-2.0
+- github.com/spf13/cast: MIT
+- github.com/spf13/pflag: BSD-3-Clause
+- github.com/x448/float16: MIT
+- github.com/yosida95/uritemplate/v3: BSD-3-Clause
+- go.opentelemetry.io/auto/sdk: Apache-2.0
+- go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp: Apache-2.0, BSD-3-Clause
+- go.opentelemetry.io/otel: Apache-2.0, BSD-3-Clause
+- go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp: Apache-2.0, BSD-3-Clause
+- go.opentelemetry.io/otel/exporters/otlp/otlptrace: Apache-2.0, BSD-3-Clause
+- go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp: Apache-2.0, BSD-3-Clause
+- go.opentelemetry.io/otel/log: Apache-2.0, BSD-3-Clause
+- go.opentelemetry.io/otel/metric: Apache-2.0, BSD-3-Clause
+- go.opentelemetry.io/otel/sdk: Apache-2.0, BSD-3-Clause
+- go.opentelemetry.io/otel/sdk/metric: Apache-2.0, BSD-3-Clause
+- go.opentelemetry.io/otel/trace: Apache-2.0, BSD-3-Clause
+- go.opentelemetry.io/proto/otlp: Apache-2.0
+- go.opentelemetry.io/proto/slim/otlp: Apache-2.0
+- go.uber.org/multierr: MIT
+- go.uber.org/zap: MIT
+- go.yaml.in/yaml/v2: Apache-2.0, MIT
+- go.yaml.in/yaml/v3: Apache-2.0, MIT
+- golang.org/x/crypto: BSD-3-Clause
+- golang.org/x/net: BSD-3-Clause
+- golang.org/x/oauth2: BSD-3-Clause
+- golang.org/x/sync: BSD-3-Clause
+- golang.org/x/sys: BSD-3-Clause
+- golang.org/x/term: BSD-3-Clause
+- golang.org/x/text: BSD-3-Clause
+- golang.org/x/time: BSD-3-Clause
+- gomodules.xyz/jsonpatch/v2: Apache-2.0
+- google.golang.org/genproto/googleapis/api: Apache-2.0
+- google.golang.org/genproto/googleapis/rpc: Apache-2.0
+- google.golang.org/grpc: Apache-2.0
+- google.golang.org/protobuf: BSD-3-Clause
+- gopkg.in/evanphx/json-patch.v4: BSD-3-Clause
+- gopkg.in/inf.v0: BSD-3-Clause
+- k8s.io/api: Apache-2.0
+- k8s.io/apiextensions-api: Apache-2.0
+- k8s.io/apimachinery: Apache-2.0
+- k8s.io/client-go: Apache-2.0
+- k8s.io/klog/v2: Apache-2.0
+- k8s.io/kube-openapi: Apache-2.0
+- k8s.io/utils: Apache-2.0
+- sigs.k8s.io/controller-runtime: Apache-2.0
+- sigs.k8s.io/json: Apache-2.0, BSD-3-Clause
+- sigs.k8s.io/randfill: Apache-2.0
+- sigs.k8s.io/structured-merge-diff/v7: Apache-2.0
+- sigs.k8s.io/yaml: Apache-2.0, MIT, BSD-3-Clause
 
 ===
 
-For more information about Muto, visit: https://github.com/muto-io/muto
+NOTICE files of these modules:
+
+--- github.com/go-openapi/jsonpointer
+
+Copyright 2015-2025 go-swagger maintainers
+
+// SPDX-FileCopyrightText: Copyright 2015-2025 go-swagger maintainers
+// SPDX-License-Identifier: Apache-2.0
+
+This software library, github.com/go-openapi/jsonpointer, includes software developed
+by the go-swagger and go-openapi maintainers ("go-swagger maintainers").
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this software except in compliance with the License.
+
+You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0.
+
+This software is copied from, derived from, and inspired by other original software products.
+It ships with copies of other software which license terms are recalled below.
+
+The original software was authored on 25-02-2013 by sigu-399 (https://github.com/sigu-399, sigu.399@gmail.com).
+
+github.com/sigu-399/jsonpointer
+===========================
+
+// SPDX-FileCopyrightText: Copyright 2013 sigu-399 ( https://github.com/sigu-399 )
+// SPDX-License-Identifier: Apache-2.0
+
+Copyright 2013 sigu-399 ( https://github.com/sigu-399 )
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+--- github.com/go-openapi/jsonreference
+
+Copyright 2015-2025 go-swagger maintainers
+
+// SPDX-FileCopyrightText: Copyright 2015-2025 go-swagger maintainers
+// SPDX-License-Identifier: Apache-2.0
+
+This software library, github.com/go-openapi/jsonreference, includes software developed
+by the go-swagger and go-openapi maintainers ("go-swagger maintainers").
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this software except in compliance with the License.
+
+You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0.
+
+This software is copied from, derived from, and inspired by other original software products.
+It ships with copies of other software which license terms are recalled below.
+
+The original software was authored on 25-02-2013 by sigu-399 (https://github.com/sigu-399, sigu.399@gmail.com).
+
+github.com/sigh-399/jsonreference
+===========================
+
+// SPDX-FileCopyrightText: Copyright 2013 sigu-399 ( https://github.com/sigu-399 )
+// SPDX-License-Identifier: Apache-2.0
+
+Copyright 2013 sigu-399 ( https://github.com/sigu-399 )
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+--- github.com/prometheus/client_golang
+
+Prometheus instrumentation library for Go applications
+Copyright 2012-2015 The Prometheus Authors
+
+This product includes software developed at
+SoundCloud Ltd. (http://soundcloud.com/).
+
+
+The following components are included in this product:
+
+perks - a fork of https://github.com/bmizerany/perks
+https://github.com/beorn7/perks
+Copyright 2013-2015 Blake Mizerany, Björn Rabenstein
+See https://github.com/beorn7/perks/blob/master/README.md for license details.
+
+Go support for Protocol Buffers - Google's data interchange format
+http://github.com/golang/protobuf/
+Copyright 2010 The Go Authors
+See source code for license details.
+
+--- github.com/prometheus/client_model
+
+Data model artifacts for Prometheus.
+Copyright 2012-2015 The Prometheus Authors
+
+This product includes software developed at
+SoundCloud Ltd. (http://soundcloud.com/).
+
+--- github.com/prometheus/common
+
+Common libraries shared by Prometheus Go components.
+Copyright 2015 The Prometheus Authors
+
+This product includes software developed at
+SoundCloud Ltd. (http://soundcloud.com/).
+
+--- github.com/prometheus/procfs
+
+procfs provides functions to retrieve system, kernel and process
+metrics from the pseudo-filesystem proc.
+
+Copyright 2014-2015 The Prometheus Authors
+
+This product includes software developed at
+SoundCloud Ltd. (http://soundcloud.com/).
+
+--- go.yaml.in/yaml/v2
+
+Copyright 2011-2016 Canonical Ltd.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+--- go.yaml.in/yaml/v3
+
+Copyright 2011-2016 Canonical Ltd.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+--- google.golang.org/grpc
+
+Copyright 2014 gRPC authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+--- sigs.k8s.io/randfill
+
+When donating the randfill project to the CNCF, we could not reach all the
+gofuzz contributors to sign the CNCF CLA. As such, according to the CNCF rules
+to donate a repository, we must add a NOTICE referencing section 7 of the CLA
+with a list of developers who could not be reached.
+
+`7. Should You wish to submit work that is not Your original creation, You may
+submit it to the Foundation separately from any Contribution, identifying the
+complete details of its source and of any license or other restriction
+(including, but not limited to, related patents, trademarks, and license
+agreements) of which you are personally aware, and conspicuously marking the
+work as "Submitted on behalf of a third-party: [named here]".`
+
+Submitted on behalf of a third-party: @dnephin (Daniel Nephin)
+Submitted on behalf of a third-party: @AlekSi (Alexey Palazhchenko)
+Submitted on behalf of a third-party: @bbigras (Bruno Bigras)
+Submitted on behalf of a third-party: @samirkut (Samir)
+Submitted on behalf of a third-party: @posener (Eyal Posener)
+Submitted on behalf of a third-party: @Ashikpaul (Ashik Paul)
+Submitted on behalf of a third-party: @kwongtailau (Kwongtai)
+Submitted on behalf of a third-party: @ericcornelissen (Eric Cornelissen)
+Submitted on behalf of a third-party: @eclipseo (Robert-André Mauchin)
+Submitted on behalf of a third-party: @yanzhoupan (Andrew Pan)
+Submitted on behalf of a third-party: @STRRL (Zhiqiang ZHOU)
+Submitted on behalf of a third-party: @disconnect3d (Disconnect3d)

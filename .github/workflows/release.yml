@@ -6,8 +6,19 @@ on:
     tags: ["v*.*.*"]
 
 jobs:
+  # Only for tags: pushes to main run CI on their own.
+  test:
+    name: Test
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build-push:
     name: Build & Push Images
+    needs: test
+    # Runs on main, where test is skipped, but never after a failed test.
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -67,8 +78,10 @@ jobs:
 
   publish-helm:
     name: Publish Helm Chart
+    needs: build-push
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    # Without !cancelled(), the skipped test job on main would matter here too.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/') && needs.build-push.result == 'success' }}
     permissions:
       contents: read
       packages: write
@@ -90,8 +103,49 @@ jobs:
 
       - name: Package Helm chart
         run: |
-          helm package deploy/helm/muto
+          version="${GITHUB_REF_NAME#v}"
+          helm package deploy/helm/muto --version "$version" --app-version "$version"
 
       - name: Push Helm chart to OCI registry
         run: |
           helm push muto-*.tgz oci://ghcr.io/muto-io/charts
+
+  # New GHCR packages are private. Fails until they are public; then re-run the
+  # failed jobs.
+  verify-public:
+    name: Check Anonymous Pull
+    needs: publish-helm
+    if: ${{ !cancelled() && needs.publish-helm.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Set up Helm
+        uses: azure/setup-helm@v5
+        with:
+          version: latest
+
+      - name: Pull without logging in
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          docker pull "ghcr.io/muto-io/muto-operator:$version"
+          docker pull "ghcr.io/muto-io/muto-mcp:$version"
+          helm pull oci://ghcr.io/muto-io/charts/muto --version "$version"
+
+  github-release:
+    name: Create GitHub Release
+    needs: verify-public
+    if: ${{ !cancelled() && needs.verify-public.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create release with generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes "${prerelease[@]}"

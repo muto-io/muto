@@ -208,7 +208,7 @@ The `muto-operator` writes to **stdout** and `muto-mcp` writes to **stderr**. Ea
 JSON (default):
 ```json
 {"level":"info","ts":1789206209.123,"logger":"muto-operator","msg":"starting muto-operator","platform":"k8s"}
-{"level":"info","ts":1789206399.456,"msg":"adding tenant finalizer","controller":"tenant","controllerGroup":"muto.io","controllerKind":"Tenant","Tenant":{"name":"demo-tenant"},"namespace":"","name":"demo-tenant","reconcileID":"c0c3b48e-78e4-42f5-86ae-334acbd8aa8f","tenant":"demo-tenant","finalizer":"muto.io/tenant-cleanup"}
+{"level":"info","ts":1789206399.456,"msg":"Starting workers","controller":"tenant","controllerGroup":"muto.io","controllerKind":"Tenant","worker count":1}
 ```
 
 Console (`MUTO_LOG_FORMAT=console`):

@@ -266,7 +266,7 @@ spec:
     - review-pr-43
 ```
 
-The fleet reconciler counts `runningJobs`, `completedJobs`, and `totalJobs` in its status. It recounts when the fleet itself changes, not when one of its jobs does, so the counts can be out of date.
+The fleet reconciler counts `runningJobs`, `completedJobs`, and `totalJobs` in its status. It recounts when the fleet or one of its jobs changes.
 
 ---
 

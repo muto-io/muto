@@ -62,7 +62,7 @@ status:
   completedJobs: 1
 ```
 
-A fleet is just a named grouping of `AgentJob` names for fleet-level status rollup - there's no fleet-level scheduling, dependency, or cancellation logic beyond what's in `AgentFleetStatus`. The operator recounts when the fleet changes, not when one of its jobs does, so the counts can be out of date.
+A fleet is just a named grouping of `AgentJob` names for fleet-level status rollup - there's no fleet-level scheduling, dependency, or cancellation logic beyond what's in `AgentFleetStatus`. The operator recounts when the fleet or one of its jobs changes.
 
 ## Helm Chart Configuration
 

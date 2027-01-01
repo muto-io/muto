@@ -14,7 +14,7 @@ See: [Getting Started Overview](../getting-started/overview.md)
 
 Muto is young: there is no release yet, and its API version is `v1alpha1`, which may change incompatibly. Before you use it in production:
 
-1. Read the known problems with [deleting Tenants](../api-reference/crd-types.md#deletion) and with [A2A gateways](../configuration/multi-tenant-setup.md#a2a-gateway)
+1. Read what [deleting a Tenant](../api-reference/crd-types.md#deletion) leaves behind, and what [A2A tenants](../api-reference/crd-types.md#a2a-tenants) have to provide
 2. Pin the operator image to a commit, see [Image](../deployment/kubernetes/helm-chart.md#image)
 3. Test your workload in a staging environment
 4. Go through the [Production Checklist](../deployment/production-checklist.md)

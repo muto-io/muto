@@ -139,11 +139,6 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	// Initialize logger to suppress controller-runtime warnings
 	ctrl.SetLogger(logr.Discard())
 
-	// The TenantReconciler requires a gateway image for A2A tenants
-	if os.Getenv("MUTO_A2A_GATEWAY_IMAGE") == "" {
-		Expect(os.Setenv("MUTO_A2A_GATEWAY_IMAGE", "registry.k8s.io/pause:3.10")).To(Succeed(), "failed to set required environment variables")
-	}
-
 	var kubeconfigPath string
 	var restCfg *rest.Config
 	err := clusterready.Attempt(func() (err error) {

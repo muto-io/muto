@@ -10,7 +10,7 @@ If you're trying to tune reconciliation performance today, there's nothing to se
 
 ## TenantReconciler
 
-Watches `Tenant` resources (`ctrl.NewControllerManagedBy(mgr).For(&v1alpha1.Tenant{})`) and creates the tenant's namespace. Its code for A2A gateways [doesn't work at present](./multi-tenant-setup.md#a2a-gateway), and for the same reason [a deleted Tenant needs its finalizer removed by hand](./multi-tenant-setup.md#what-the-reconciler-does-on-delete). No configurable timeout or retry limit; errors are returned to controller-runtime, which requeues with its default rate-limiting backoff.
+Watches `Tenant` resources (`ctrl.NewControllerManagedBy(mgr).For(&v1alpha1.Tenant{})`) and creates the tenant's namespace. It creates nothing else. No configurable timeout or retry limit; errors are returned to controller-runtime, which requeues with its default rate-limiting backoff.
 
 ## AgentJobReconciler
 
@@ -29,7 +29,7 @@ An `AgentJob` must be in its Tenant's `spec.namespace`; otherwise no agents are 
 
 ## AgentFleetReconciler
 
-Watches `AgentFleet` resources (`.For(&v1alpha1.AgentFleet{})`) and counts the fleet's jobs in its status. It isn't triggered by changes to those jobs, so the counts can be out of date. No configurable timing; same controller-runtime default requeue/backoff as the others on error.
+Watches `AgentFleet` resources (`.For(&v1alpha1.AgentFleet{})`) and `AgentJob` resources, and counts each fleet's jobs in its status. No configurable timing; same controller-runtime default requeue/backoff as the others on error.
 
 ## EventWatcher
 

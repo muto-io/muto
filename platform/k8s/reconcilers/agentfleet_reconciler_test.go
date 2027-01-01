@@ -77,3 +77,25 @@ func TestAgentFleetReconcilerRecordsMetrics(t *testing.T) {
 		t.Errorf("ReconciliationsTotal{agentfleet,success} = %v, want %v", after, before+1)
 	}
 }
+
+func TestAgentFleetsForJob(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = v1alpha1.AddToScheme(scheme)
+	fleet := func(name, ns string, refs ...string) *v1alpha1.AgentFleet {
+		return &v1alpha1.AgentFleet{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec:       v1alpha1.AgentFleetSpec{JobRefs: refs},
+		}
+	}
+	r := &reconcilers.AgentFleetReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		fleet("lists-it", "ns", "other", "job"), fleet("lists-other", "ns", "other"), fleet("elsewhere", "ns2", "job"),
+	).Build()}
+
+	got := r.FleetsForJob(context.Background(), &v1alpha1.AgentJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "ns"},
+	})
+	want := types.NamespacedName{Name: "lists-it", Namespace: "ns"}
+	if len(got) != 1 || got[0].NamespacedName != want {
+		t.Errorf("FleetsForJob = %v, want only %v", got, want)
+	}
+}

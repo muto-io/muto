@@ -34,8 +34,6 @@ KUBECONFIG=/tmp/kubeconfig-k8s-e2e
 MUTO_USE_EXISTING_CLUSTER=true
 ```
 
-`MUTO_A2A_GATEWAY_IMAGE` defaults to `registry.k8s.io/pause:3.10` in the suite, a placeholder for the gateway.
-
 **Execution:**
 ```bash
 make test-integration-k8s

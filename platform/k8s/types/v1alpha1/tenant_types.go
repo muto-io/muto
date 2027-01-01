@@ -29,15 +29,15 @@ type TenantSpec struct {
 	MessageBus TenantBusSpec `json:"messageBus,omitempty"`
 }
 
+// +kubebuilder:validation:XValidation:rule="!(self.type == 'a2a' && has(self.dedicated) && self.dedicated)",message="dedicated A2A gateways are not supported yet: set dedicated to false and run the gateway yourself"
 type TenantBusSpec struct {
 	// Type is the message bus implementation.
 	// a2a: agent Pods get the MUTO_A2A_GATEWAY and MUTO_A2A_TOKEN variables.
 	// nats and kafka: accepted but not acted on.
 	// +kubebuilder:validation:Enum=nats;kafka;a2a
 	Type string `json:"type"`
-	// Dedicated, with type a2a, asks for a gateway in the tenant namespace,
-	// whatever the isolationTier. It does not work at present: such a Tenant never
-	// becomes ready and can block all other Tenants. Ignored for nats and kafka.
+	// Dedicated must not be true with type a2a: Muto does not create gateways.
+	// Ignored for nats and kafka.
 	Dedicated bool `json:"dedicated,omitempty"`
 }
 

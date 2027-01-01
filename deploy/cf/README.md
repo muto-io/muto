@@ -105,7 +105,7 @@ cp deploy/cf/.profile bin/
 cf push -f deploy/cf/manifest.yml -p bin/ --no-start
 cf set-env muto-operator KUBECONFIG_B64 "$(base64 < muto-kubeconfig | tr -d '\n')"
 cf set-env muto-operator CF_API_URL https://api.cf.example.com
-cf set-env muto-operator CF_USERNAME admin
+cf set-env muto-operator CF_USERNAME muto-service
 cf set-env muto-operator CF_PASSWORD your-password
 cf start muto-operator
 rm muto-kubeconfig

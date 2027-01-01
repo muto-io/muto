@@ -1,3 +1,6 @@
+{{- if or .Values.env.CF_USERNAME .Values.env.CF_PASSWORD }}
+{{- fail "env.CF_USERNAME and env.CF_PASSWORD are no longer supported: put them in a Secret and set cf.existingSecret" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -35,6 +38,15 @@ spec:
             {{- if $val }}
             - name: {{ $key }}
               value: {{ $val | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with (.Values.cf).existingSecret }}
+            {{- range $key := list "CF_USERNAME" "CF_PASSWORD" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.cf.existingSecret | quote }}
+                  key: {{ $key }}
             {{- end }}
             {{- end }}
             - name: MUTO_LEADER_ELECT

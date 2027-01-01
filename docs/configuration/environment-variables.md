@@ -33,6 +33,28 @@ It has no visible effect on the operator, which watches all namespaces and creat
 export MUTO_NAMESPACE=tenant-a
 ```
 
+### MUTO_MCP_ALLOWED_TENANTS
+
+**Type:** `string`, comma separated
+**Default:** (empty: every existing Tenant)
+
+Tenants that `muto-mcp` accepts.
+
+```bash
+export MUTO_MCP_ALLOWED_TENANTS=tenant-a,tenant-b
+```
+
+### MUTO_MCP_ALLOWED_IMAGE_REGISTRIES
+
+**Type:** `string`, comma separated
+**Default:** (empty: any image)
+
+Registries, optionally with a path, that `muto-mcp` starts images from. An entry matches whole path segments: `ghcr.io/my-org` allows `ghcr.io/my-org/agent`, not `ghcr.io/my-org-2/agent`. Short image names count as Docker Hub, so `busybox` is in `docker.io/library`.
+
+```bash
+export MUTO_MCP_ALLOWED_IMAGE_REGISTRIES=ghcr.io/my-org,docker.io/library
+```
+
 ### MUTO_LOG_LEVEL
 
 **Type:** `string`

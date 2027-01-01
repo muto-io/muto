@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/muto-io/muto/core/env"
@@ -13,6 +14,7 @@ import (
 	"github.com/muto-io/muto/core/shutdown"
 	"github.com/muto-io/muto/core/tracing"
 	"github.com/muto-io/muto/mcp/server"
+	"github.com/muto-io/muto/mcp/tools"
 	k8sadapter "github.com/muto-io/muto/platform/k8s"
 	v1alpha1 "github.com/muto-io/muto/platform/k8s/types/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -67,6 +69,13 @@ func run() int {
 	adapter := tracing.WrapPlatformAdapter(k8sadapter.NewK8sAdapter(c, namespace))
 	sched := tracing.WrapScheduler(scheduler.NewDefaultScheduler(adapter))
 	srv := server.New(sched)
+	srv.SetLimits(tools.Limits{
+		Tenants:    splitList(os.Getenv("MUTO_MCP_ALLOWED_TENANTS")),
+		Registries: splitList(os.Getenv("MUTO_MCP_ALLOWED_IMAGE_REGISTRIES")),
+		TenantExists: func(ctx context.Context, id string) error {
+			return c.Get(ctx, client.ObjectKey{Name: id}, &v1alpha1.Tenant{})
+		},
+	})
 
 	log.Info("starting muto-mcp server (stdio)")
 	if err := srv.ServeStdio(); err != nil {
@@ -74,4 +83,15 @@ func run() int {
 		return 1
 	}
 	return 0
+}
+
+// splitList splits a comma separated variable, ignoring blanks.
+func splitList(value string) []string {
+	var items []string
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
 }

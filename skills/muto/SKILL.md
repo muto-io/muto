@@ -45,7 +45,7 @@ All parameters are required.
 | Parameter | Type | Description |
 |---|---|---|
 | `job_id` | string | New for this server, across all tenants. Can't be reused, even after `cancel_job` |
-| `tenant_id` | string | Lowercase letters, digits and hyphens. Not checked against existing Tenants |
+| `tenant_id` | string | Name of an existing Tenant. The server may be limited to some tenants and image registries |
 | `image` | string | Container image. Its entrypoint runs; a command, arguments or environment can't be set |
 | `trigger_source` | string | Accepted but not acted on. Use `manual` |
 | `ttl` | number | Accepted but not acted on: nothing is cleaned up. Use `0` |

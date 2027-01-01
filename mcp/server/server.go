@@ -30,6 +30,11 @@ func New(sched scheduler.Scheduler) *MutoMCPServer {
 	return s
 }
 
+// SetLimits restricts the tenants and images the tools accept.
+func (s *MutoMCPServer) SetLimits(limits tools.Limits) {
+	s.handlers.Limits = limits
+}
+
 // ServeStdio starts the MCP server listening on os.Stdin / os.Stdout.
 func (s *MutoMCPServer) ServeStdio() error {
 	return mcpserver.ServeStdio(s.srv)

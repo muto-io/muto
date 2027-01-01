@@ -3,6 +3,9 @@ updates:
   # GitHub Actions
   - package-ecosystem: github-actions
     directory: "/"
+    # Wait before offering a new release, in case it turns out to be bad.
+    cooldown:
+      default-days: 7
     schedule:
       interval: weekly
       day: monday
@@ -23,6 +26,9 @@ updates:
   # Go modules
   - package-ecosystem: gomod
     directory: "/"
+    # Wait before offering a new release, in case it turns out to be bad.
+    cooldown:
+      default-days: 7
     schedule:
       interval: weekly
       day: monday
@@ -62,6 +68,9 @@ updates:
   # Docker
   - package-ecosystem: docker
     directory: "/"
+    # Wait before offering a new release, in case it turns out to be bad.
+    cooldown:
+      default-days: 7
     schedule:
       interval: weekly
       day: monday

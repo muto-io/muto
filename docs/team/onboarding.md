@@ -130,7 +130,7 @@ Dependabot automatically scans our dependencies for security vulnerabilities and
 - **Groups updates** to reduce PR noise and review overhead (e.g., all testing libraries together)
 - **Provides context** including changelogs and release notes
 
-Dependabot doesn't merge anything itself. A [workflow](../development/cicd.md#dependabot-workflow-githubworkflowsdependabot-auto-mergeyaml) approves its patch and minor updates and turns on auto-merge for them.
+Dependabot doesn't merge anything itself. A [workflow](../development/cicd.md#dependabot-workflow-githubworkflowsdependabot-auto-mergeyaml) turns on auto-merge for its patch and minor updates. A maintainer still has to approve each one.
 
 ### Dependabot PR Workflow
 
@@ -138,7 +138,7 @@ When Dependabot opens a PR:
 
 1. **Automated checks run**: CI/CD pipeline tests the update
 2. **The workflow decides by the versions in the title**:
-    - Patch and minor versions → approved by the workflow, with auto-merge (squash) turned on. GitHub merges the PR once the branch requirements are met
+    - Patch and minor versions → the workflow turns on auto-merge (squash). GitHub merges the PR once you have approved it and the checks pass
     - Major versions → manual review and merge
     - Grouped updates, whose title names no versions, and versions that aren't in the form `1.2.3` → manual review and merge
 3. **Security updates** follow the same rules; there is no faster path for them

@@ -115,7 +115,7 @@ An `AgentJob` has no fields for the following. The API server rejects the unknow
 | Setting | What to do instead |
 |---|---|
 | Arguments, environment variables | Build them into the image. One image can serve several roles if its entrypoint looks at `MUTO_ROLE`. Derive input and output locations from `MUTO_JOB_ID`. |
-| Secrets | Agents run as the namespace's `default` ServiceAccount. Allow it to read one Secret and read that through the Kubernetes API, or use the identity integration of your cloud. |
+| Secrets | Agents get no Kubernetes API token. Use the identity integration of your cloud for the namespace's `default` ServiceAccount, and its secret manager. |
 | CPU and memory | Set defaults for the namespace with a [`LimitRange`](./best-practices.md#setting-requests-and-limits). |
 | Volumes | Each agent has only its own filesystem, which is gone when its Pod is deleted. Exchange data through object storage or a database. |
 | Timeout | [Limit the run time in the agent](#timeouts). |

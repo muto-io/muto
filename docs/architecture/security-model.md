@@ -36,9 +36,15 @@ Muto has no authentication or authorization layer of its own - no OIDC integrati
 
 ## Pod Security
 
-Agent pods get no `securityContext` from Muto - no `runAsNonRoot`, no dropped capabilities, no read-only root filesystem. They also get no resource limits, and the token of the namespace's `default` ServiceAccount is mounted as Kubernetes does by default. If you need Pod Security Standards enforced, apply them at the cluster level (the built-in `PodSecurity` admission controller, or a policy engine like Kyverno/OPA Gatekeeper) - Muto doesn't set or require any particular security posture on the pods it creates.
+Agent pods get these settings from Muto:
 
-An `AgentJob` can't set a `securityContext` either. The `restricted` Pod Security Standard therefore rejects agent pods, and their jobs stay `Pending`, unless a policy engine adds the missing fields. The `baseline` standard accepts them.
+- `allowPrivilegeEscalation: false`
+- the `RuntimeDefault` seccomp profile
+- no ServiceAccount token (`automountServiceAccountToken: false`), so agents can't call the Kubernetes API with it
+
+Muto doesn't force agents to run as non-root or drop their capabilities, because many images run as root. They also get no resource limits. An `AgentJob` can't set a `securityContext`, so the `restricted` Pod Security Standard rejects agent pods, and their jobs stay `Pending`, unless a policy engine adds the missing fields. The `baseline` standard accepts them.
+
+The operator's own pod runs as non-root with a read-only root filesystem, all capabilities dropped, no privilege escalation and the `RuntimeDefault` seccomp profile.
 
 ## What's Not Here
 

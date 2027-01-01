@@ -159,4 +159,4 @@ Because the chart has no `PodDisruptionBudget` and `replicaCount` defaults to `1
 - No TLS, mTLS, or webhook support - see [Security Configuration](../../configuration/tls-security.md).
 - No persistence/backup values - the operator is stateless (all state lives in the K8s API server via the CRDs).
 - No `NetworkPolicy` or `Ingress` templates - add your own if you need them.
-- No `PodDisruptionBudget`, pod affinity/anti-affinity presets, or `securityContext` values beyond the bare `nodeSelector`/`tolerations`/`affinity` passthroughs already listed above.
+- No `PodDisruptionBudget`, pod affinity/anti-affinity presets, or `securityContext` values (the operator's is fixed in the template) beyond the bare `nodeSelector`/`tolerations`/`affinity` passthroughs already listed above.

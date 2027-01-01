@@ -134,7 +134,7 @@ When an AgentJob is created in that namespace, the operator:
 4. **Sets the phase** to `Succeeded` or `Failed` when all have finished
 5. **Deletes the job and its Pods** after `ttlAfterCompletion` seconds, if that is set
 
-The Pods have no resource requests or limits and mount no ConfigMaps or Secrets. They run as the namespace's `default` ServiceAccount.
+The Pods have no resource requests or limits and mount no ConfigMaps or Secrets. They run as the namespace's `default` ServiceAccount, without its token.
 
 ## Scaling Model
 

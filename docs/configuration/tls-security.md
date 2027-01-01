@@ -30,13 +30,10 @@ The granted permissions (`deploy/helm/muto/templates/clusterrole.yaml`):
 |---|---|---|
 | `muto.io` | `tenants`, `agentjobs`, `agentfleets` | get, list, watch, create, update, patch, delete |
 | `muto.io` | `tenants/status`, `agentjobs/status`, `agentfleets/status` | update, patch |
-| `""` (core) | `namespaces` | get, list, watch, create, update, patch |
+| `""` (core) | `namespaces` | get, list, watch, create |
 | `""` (core) | `pods` | get, list, watch, create, update, patch, delete |
-| `""` (core) | `serviceaccounts` | get, list, watch, create, update, patch |
-| `rbac.authorization.k8s.io` | `roles`, `rolebindings` | get, list, watch, create, update, patch, delete |
-| `apps` | `statefulsets` | get, list, watch, create, update, patch, delete |
 
-These apply in every namespace, so protect the operator's `ServiceAccount` accordingly. The operator doesn't use the permissions for `serviceaccounts`, `roles`, `rolebindings` and `statefulsets`: it creates no per-tenant RBAC and no message bus. It has none for `secrets`, `services` and `deployments`, which is one reason why [dedicated A2A gateways](./multi-tenant-setup.md#a2a-gateway) don't work.
+These apply in every namespace, so protect the operator's `ServiceAccount` accordingly.
 
 For leader election, the chart also creates a `Role` and `RoleBinding` in the release namespace (`deploy/helm/muto/templates/leader-election-rbac.yaml`):
 

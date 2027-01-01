@@ -79,6 +79,8 @@ func (a *K8sAdapter) SpawnAgent(ctx context.Context, spec *agent.Spec) (string, 
 		Name:  role.Role,
 		Image: role.Image,
 		Env:   envVars,
+		// No non-root or dropped capabilities: many images run as root.
+		SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: new(bool)},
 	}
 	if role.Image == "busybox:latest" {
 		// sh runs as PID 1, which ignores SIGTERM unless trapped; without the
@@ -95,6 +97,11 @@ func (a *K8sAdapter) SpawnAgent(ctx context.Context, spec *agent.Spec) (string, 
 		Spec: corev1.PodSpec{
 			Containers:    []corev1.Container{container},
 			RestartPolicy: corev1.RestartPolicyNever,
+			// Agents get no access to the Kubernetes API.
+			AutomountServiceAccountToken: new(bool),
+			SecurityContext: &corev1.PodSecurityContext{
+				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+			},
 		},
 	}
 	if err := a.client.Create(ctx, pod); err != nil {

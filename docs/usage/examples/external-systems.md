@@ -4,7 +4,7 @@ Agents are ordinary containers, so they reach webhooks, APIs, databases and cach
 
 ## Credentials
 
-Agents run as the namespace's `default` ServiceAccount. Let it read one Secret, and read that in the agent, as in the [data pipeline](./multi-agent-workflow.md#allow-the-agents-to-read-the-database-password). On AWS, GCP or Azure, prefer the cloud's workload identity, which needs no stored secret.
+Agents run as the namespace's `default` ServiceAccount, but get no Kubernetes API token, so they can't read Kubernetes Secrets. On AWS, GCP or Azure, use the cloud's workload identity for that ServiceAccount, and read credentials from the cloud's secret manager, as in the [data pipeline](./multi-agent-workflow.md#give-the-agents-access).
 
 ## Webhook When the Work Is Done
 

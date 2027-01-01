@@ -324,6 +324,10 @@ skills/         Claude skill definitions
 
 ---
 
+## Security
+
+Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
+
 ## License
 
 Apache License 2.0
